@@ -1582,9 +1582,15 @@ self_reconcile_tc_after_update >/dev/null \
     qfail() { echo "QGA: $*" >&2; exit 1; }
     set_cmdline() { printf '%s\0' "$@" > "$Q/proc/123/cmdline"; }
     printf 'qemu-ga\n' > "$Q/proc/123/comm"; printf 'sshd\n' > "$Q/proc/456/comm"
+    printf 'Name:\tqemu-ga\nUid:\t0\t0\t0\t0\n' > "$Q/proc/123/status"
     set_cmdline /usr/sbin/qemu-ga
 
     [ "$(qga_pids)" = 123 ] || qfail 'process not detected by comm'
+    # Any user can name a process qemu-ga: only root-owned ones count.
+    mkdir -p "$Q/proc/789"; printf 'qemu-ga\n' > "$Q/proc/789/comm"
+    printf 'Name:\tqemu-ga\nUid:\t1000\t1000\t1000\t1000\n' > "$Q/proc/789/status"
+    [ "$(qga_pids)" = 123 ] || qfail 'non-root process named qemu-ga was counted'
+    rm -rf "$Q/proc/789"
     qga_channel_present && qfail 'channel reported without a virtio port'
     mkdir -p "$Q/sys/vport1p1"; printf 'org.qemu.guest_agent.0\n' > "$Q/sys/vport1p1/name"
     qga_channel_present || qfail 'channel name in sysfs not detected'
@@ -1606,7 +1612,17 @@ self_reconcile_tc_after_update >/dev/null \
     printf '[general]\nallow-rpcs=guest-ping\n' > "$Q/custom.conf"
     set_cmdline /usr/sbin/qemu-ga -c "$Q/custom.conf"
     qga_rpc_allowed 123 guest-file-open && qfail '-c config file ignored'
-    rm -f "$QGA_CONF_FILE"; set_cmdline /usr/sbin/qemu-ga
+    set_cmdline /usr/sbin/qemu-ga
+    printf 'LANG=C\0QGA_CONF=%s\0' "$Q/custom.conf" > "$Q/proc/123/environ"
+    qga_rpc_allowed 123 guest-file-open && qfail 'QGA_CONF environment ignored'
+    rm -f "$QGA_CONF_FILE" "$Q/proc/123/environ"
+
+    # guest-ssh-* only exists from QEMU 5.2 on; unknown versions are assumed to have it.
+    QGA_VERSION='1:3.1+dfsg-8'; qga_rpc_supported guest-ssh-add-authorized-keys && qfail 'QEMU 3.1 reported guest-ssh RPCs'
+    QGA_VERSION='5.2.0-r3'; qga_rpc_supported guest-ssh-add-authorized-keys || qfail 'QEMU 5.2 lacks guest-ssh RPCs'
+    QGA_VERSION='9.1.0-15.el9'; qga_rpc_supported guest-ssh-add-authorized-keys || qfail 'QEMU 9.1 lacks guest-ssh RPCs'
+    QGA_VERSION='未知版本'; qga_rpc_supported guest-ssh-add-authorized-keys || qfail 'unknown version dropped guest-ssh RPCs'
+    QGA_VERSION='1:3.1+dfsg-8'; qga_rpc_supported guest-exec || qfail 'version gate applied to guest-exec'
 
     # apt + systemd fixture; state lives in files because detection runs in subshells.
     S="$Q/state"; mkdir -p "$S"
@@ -1639,11 +1655,11 @@ self_reconcile_tc_after_update >/dev/null \
     }
 
     qga_detect
-    [ "$QGA_EXPOSED" = 'guest-exec guest-file-open guest-set-user-password' ] || qfail "exposed RPCs wrong: $QGA_EXPOSED"
+    [ "$QGA_EXPOSED" = 'guest-exec guest-file-open guest-set-user-password guest-ssh-add-authorized-keys' ] || qfail "exposed RPCs wrong: $QGA_EXPOSED"
     OUTPUT=$(qga_status_print 2>&1)
     [[ "$OUTPUT" = *'以 root 执行命令'* && "$OUTPUT" = *'1:7.2+dfsg-7'* && "$OUTPUT" = *'随通道自动启动'* ]] || qfail "status output: $OUTPUT"
     OUTPUT=$(qga_audit_line 2>&1) && qfail 'audit did not flag an exposed agent'
-    [[ "$OUTPUT" = *'修改用户密码'* ]] || qfail "audit line: $OUTPUT"
+    [[ "$OUTPUT" = *'修改用户密码、写入 SSH 公钥（'* ]] || qfail "audit line: $OUTPUT"
 
     # Removal stops when apt would take other packages with it.
     echo 'Remv cloud-guest-utils [1]' > "$S/extra"
@@ -1662,6 +1678,7 @@ self_reconcile_tc_after_update >/dev/null \
     [ ! -e "$S/pkg" ] && [ ! -d "$Q/proc/123" ] || qfail 'package or process left behind'
     grep -q 'systemctl mask qemu-guest-agent.service' "$S/log" || qfail 'service not masked'
     grep -qx 'Pin-Priority: -1' "$QGA_APT_PIN_FILE" || qfail 'apt pin not written'
+    grep -q '^#' "$QGA_APT_PIN_FILE" && qfail 'apt pin uses # comments that old apt rejects'
     OUTPUT=$(qga_remove <<< y 2>&1)
     [[ "$OUTPUT" = *'无需卸载'* ]] || qfail "masked leftovers reported as installed: $OUTPUT"
     qga_audit_line >/dev/null 2>&1 || qfail 'audit flagged a removed agent'

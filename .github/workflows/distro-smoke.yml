@@ -37,5 +37,6 @@ jobs:
           docker run --rm \
             -e EXPECTED_PM="$EXPECTED_PM" \
             -e SETUP="$SETUP" \
+            -e QGA_REAL_PACKAGE_TEST=1 \
             -v "$PWD:/repo" -w /repo "$IMAGE" \
             sh -c 'sh -c "$SETUP" && bash tests/distro-smoke.sh'

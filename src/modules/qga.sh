@@ -2,7 +2,8 @@
 #  QEMU Guest Agent 检测与卸载
 # ══════════════════════════════════════════════════════════
 # QGA 通过 virtio 串口接收宿主机指令。默认放行时，宿主机可以：
-#   guest-exec 以 root 执行命令；guest-file-* 读写任意文件；guest-set-user-password 修改密码。
+#   guest-exec 以 root 执行命令；guest-file-* 读写任意文件；guest-set-user-password 修改密码；
+#   guest-ssh-add-authorized-keys 写入 SSH 公钥。
 # 服务商面板的重置密码、一致性快照（fsfreeze）、正常关机等也依赖它。
 
 QGA_PKG="qemu-guest-agent"
@@ -14,7 +15,7 @@ QGA_SYS_VIRTIO_DIR="${QGA_SYS_VIRTIO_DIR:-/sys/class/virtio-ports}"
 QGA_CONF_FILE="${QGA_CONF_FILE:-/etc/qemu/qemu-ga.conf}"
 QGA_BIN_PATHS="${QGA_BIN_PATHS:-/usr/bin/qemu-ga /usr/sbin/qemu-ga /usr/local/bin/qemu-ga /usr/local/sbin/qemu-ga}"
 QGA_APT_PIN_FILE="${QGA_APT_PIN_FILE:-/etc/apt/preferences.d/vps-tools-no-qemu-guest-agent}"
-QGA_DANGER_RPCS="guest-exec guest-file-open guest-set-user-password"
+QGA_DANGER_RPCS="guest-exec guest-file-open guest-set-user-password guest-ssh-add-authorized-keys"
 
 qga_pkg_manager() {
     if command -v dpkg-query >/dev/null 2>&1; then echo apt
@@ -43,7 +44,7 @@ qga_pkg_version() {
             VER=$(rpm -q --qf '%{VERSION}-%{RELEASE}' "$QGA_PKG" 2>/dev/null) ;;
         apk)
             apk info -e "$QGA_PKG" >/dev/null 2>&1 || return 1
-            VER=$(apk info -v "$QGA_PKG" 2>/dev/null | head -1 | sed "s/^${QGA_PKG}-//") ;;
+            VER=$(apk info -v 2>/dev/null | sed -n "s/^${QGA_PKG}-\([0-9].*\)\$/\1/p" | head -1) ;;
         opkg)
             VER=$(opkg list-installed 2>/dev/null | awk '$1 == "qemu-ga" {print $3; exit}')
             [ -n "$VER" ] || return 1 ;;
@@ -56,12 +57,15 @@ qga_pkg_version() {
 }
 
 # 按进程名扫描 /proc，不依赖 pgrep（BusyBox / 精简系统可能没有）。
+# 只认 root 进程：普通用户可以把任意进程命名为 qemu-ga。
 qga_pids() {
     local DIR COMM OUT=""
     for DIR in "$QGA_PROC_DIR"/[0-9]*; do
         [ -r "$DIR/comm" ] || continue
         COMM=$(cat "$DIR/comm" 2>/dev/null) || continue
-        [ "$COMM" = qemu-ga ] && OUT="${OUT:+$OUT }${DIR##*/}"
+        [ "$COMM" = qemu-ga ] || continue
+        [ "$(awk '/^Uid:/ {print $2; exit}' "$DIR/status" 2>/dev/null)" = 0 ] || continue
+        OUT="${OUT:+$OUT }${DIR##*/}"
     done
     [ -n "$OUT" ] && echo "$OUT"
 }
@@ -117,11 +121,25 @@ qga_service_state() {
     fi
 }
 
+# guest-ssh-* 自 QEMU 5.2 起才有；按软件包版本判断，版本未知时按存在处理。
+qga_rpc_supported() {
+    local RPC="$1" V="${QGA_VERSION:-}" MAJOR MINOR
+    [ "$RPC" = guest-ssh-add-authorized-keys ] || return 0
+    V="${V#*:}"
+    MAJOR="${V%%.*}"; V="${V#*.}"; MINOR="${V%%[!0-9]*}"
+    case "$MAJOR$MINOR" in ''|*[!0-9]*) return 0 ;; esac
+    [ -n "$MINOR" ] || return 0
+    [ "$MAJOR" -gt 5 ] || { [ "$MAJOR" -eq 5 ] && [ "$MINOR" -ge 2 ]; }
+}
+
 # 判断运行中的代理是否放行某个 RPC：读取进程参数（-b/--block-rpcs/--blacklist、
-# -a/--allow-rpcs、-c/--config）与配置文件。白名单优先；RHEL 系默认已屏蔽 guest-exec。
+# -a/--allow-rpcs、-c/--config）、环境变量 QGA_CONF 与配置文件。白名单优先；
+# RHEL 系默认已屏蔽 guest-exec。
 qga_rpc_allowed() {
     local PID="$1" RPC="$2" ARGS ARG NEXT="" BLOCK="" ALLOW="" CONF="$QGA_CONF_FILE" LINE KEY VALUE
-    ARGS=$(tr '\0' '\n' < "$QGA_PROC_DIR/$PID/cmdline" 2>/dev/null) || return 0
+    ARGS=$(tr '\0' '\n' 2>/dev/null < "$QGA_PROC_DIR/$PID/cmdline") || return 0
+    ARG=$(tr '\0' '\n' 2>/dev/null < "$QGA_PROC_DIR/$PID/environ" | sed -n 's/^QGA_CONF=//p' | head -1) || true
+    [ -z "$ARG" ] || CONF="$ARG"
     while IFS= read -r ARG; do
         case "$NEXT" in
             block) BLOCK="$BLOCK,$ARG"; NEXT=""; continue ;;
@@ -169,6 +187,7 @@ qga_detect() {
     if [ -n "$QGA_PIDS" ]; then
         local RPC
         for RPC in $QGA_DANGER_RPCS; do
+            qga_rpc_supported "$RPC" || continue
             qga_rpc_allowed "${QGA_PIDS%% *}" "$RPC" && QGA_EXPOSED="${QGA_EXPOSED:+$QGA_EXPOSED }$RPC"
         done
     fi
@@ -184,6 +203,7 @@ qga_rpc_label() {
         guest-exec) echo "以 root 执行命令" ;;
         guest-file-open) echo "读写任意文件" ;;
         guest-set-user-password) echo "修改用户密码" ;;
+        guest-ssh-add-authorized-keys) echo "写入 SSH 公钥" ;;
         *) echo "$1" ;;
     esac
 }
@@ -220,9 +240,10 @@ qga_status_print() {
         echo ""
         echo "  宿主机经 QGA 可以："
         for RPC in $QGA_DANGER_RPCS; do
+            qga_rpc_supported "$RPC" || continue
             case " $QGA_EXPOSED " in
                 *" $RPC "*) echo -e "    ${RED}●${NC} $(qga_rpc_label "$RPC")  ${DIM}${RPC}${NC}" ;;
-                *) echo -e "    ${GREEN}○${NC} $(qga_rpc_label "$RPC")已禁用  ${DIM}${RPC}${NC}" ;;
+                *) echo -e "    ${GREEN}○${NC} $(qga_rpc_label "$RPC")（已禁用）  ${DIM}${RPC}${NC}" ;;
             esac
         done
     fi
@@ -300,8 +321,8 @@ qga_write_apt_pin() {
     [ -d "$DIR" ] || return 0
     TMP=$(mktemp "$DIR/.vps-tools-qga.XXXXXX") || return 1
     cat > "$TMP" << 'QGA_PIN_EOF'
-# 由 VPS 开荒脚本写入：阻止 qemu-guest-agent 被重新安装。
-# 在脚本「安全与诊断 → QEMU Guest Agent → 恢复」中会自动删除本文件。
+Explanation: 由 VPS 开荒脚本写入，阻止 qemu-guest-agent 被重新安装。
+Explanation: 在脚本「安全与诊断 - QEMU Guest Agent - 恢复」中会自动删除本文件。
 Package: qemu-guest-agent
 Pin: release *
 Pin-Priority: -1
@@ -318,8 +339,8 @@ qga_remove() {
     fi
     echo ""
     warn "卸载后服务商面板的以下功能可能失效："
-    echo -e "    ${DIM}重置密码 / 注入公钥、一致性快照与备份（fsfreeze）、面板正常关机（可能变为强制断电）、${NC}"
-    echo -e "    ${DIM}面板显示内网 IP 与监控数据。重装系统、VNC 控制台不受影响。${NC}"
+    echo -e "    ${DIM}重置密码 / 注入公钥、一致性快照与备份（fsfreeze）、面板显示内网 IP 与监控数据；${NC}"
+    echo -e "    ${DIM}面板关机 / 重启可能超时失败或变为强制断电。重装系统、VNC 控制台不受影响。${NC}"
     echo -e "  ${DIM}卸载只阻止宿主机经代理操作系统；宿主机仍能直接读取磁盘与内存。${NC}"
 
     if [ -n "$QGA_VERSION" ]; then
@@ -360,7 +381,7 @@ qga_remove() {
     qga_detect
     [ -z "$QGA_PIDS" ] || { error "仍有 qemu-ga 进程在运行：PID $QGA_PIDS"; FAILED=1; }
     [ -z "$QGA_VERSION" ] || { error "软件包仍然存在"; FAILED=1; }
-    if [ -n "$QGA_BIN" ]; then
+    if [ -z "$QGA_VERSION" ] && [ -n "$QGA_BIN" ]; then
         warn "仍有非包管理器安装的程序：${QGA_BIN}（进程已停止，请确认来源后手动删除）"
     fi
     if [ "$FAILED" = 0 ]; then
