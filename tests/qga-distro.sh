@@ -178,7 +178,19 @@ if [ "$EXPECTED_PM" = apt ]; then
     [ -f "$QGA_APT_PIN_FILE" ] || fail 'apt pin missing'
     POLICY=$(apt-cache policy qemu-guest-agent 2>&1)
     grep -qiE '^(W|E):' <<< "$POLICY" && fail "apt complains about the pin file: $POLICY"
-    apt-get -s install qemu-guest-agent >/dev/null 2>&1 && fail 'apt pin does not block reinstall'
+    if apt-get -s install qemu-guest-agent >/dev/null 2>&1; then
+        # DIAGNOSTIC (temporary): find a pin form this apt honours.
+        apt-get --version | head -1
+        cat "$QGA_APT_PIN_FILE"
+        echo "$POLICY"
+        apt-get -s install qemu-guest-agent 2>&1 | tail -8
+        for FORM in 'release a=*' 'version *' 'origin *' 'release o=*' 'release l=*'; do
+            printf 'Package: qemu-guest-agent\nPin: %s\nPin-Priority: -1\n' "$FORM" > "$QGA_APT_PIN_FILE"
+            if apt-get -s install qemu-guest-agent >/dev/null 2>&1; then R=ignored; else R=blocks; fi
+            echo "pin form [$FORM]: $R; candidate: $(apt-cache policy qemu-guest-agent 2>&1 | grep -i candidate)"
+        done
+        fail 'apt pin does not block reinstall'
+    fi
 fi
 if systemd_available; then
     # The mask must survive the package purge and be what detection reports.
