@@ -1671,12 +1671,12 @@ self_reconcile_tc_after_update >/dev/null \
 
     # apt + systemd fixture; state lives in files because detection runs in subshells.
     S="$Q/state"; mkdir -p "$S"
-    : > "$S/pkg"; echo static > "$S/unit"; : > "$S/log"
+    echo qemu-guest-agent > "$S/pkg"; echo static > "$S/unit"; : > "$S/log"
     systemd_available() { return 0; }
     qga_pkg_manager() { echo apt; }
     sleep() { :; }
     dpkg-query() {
-        [ -e "$S/pkg" ] || return 1
+        [ "$(cat "$S/pkg" 2>/dev/null)" = "${*: -1}" ] || return 1
         case "$*" in *Status*) echo 'install ok installed' ;; *) printf '1:7.2+dfsg-7' ;; esac
     }
     systemctl() {
@@ -1692,9 +1692,9 @@ self_reconcile_tc_after_update >/dev/null \
     apt-get() {
         echo "apt-get $*" >> "$S/log"
         case "$*" in
-            "-s purge qemu-guest-agent") echo 'Purg qemu-guest-agent [1:7.2]'; cat "$S/extra" 2>/dev/null ;;
-            *"purge -y qemu-guest-agent") rm -f "$S/pkg" "$Q/bin/qemu-ga"; echo absent > "$S/unit" ;;
-            *"install -y qemu-guest-agent") : > "$S/pkg"; fake_binary; echo static > "$S/unit" ;;
+            "-s purge "*) echo "Purg ${*: -1} [1:7.2]"; cat "$S/extra" 2>/dev/null ;;
+            *"purge -y "*) rm -f "$S/pkg" "$Q/bin/qemu-ga"; echo absent > "$S/unit" ;;
+            *"install -y "*) echo "${*: -1}" > "$S/pkg"; fake_binary; echo static > "$S/unit" ;;
         esac
         return 0
     }
@@ -1729,6 +1729,8 @@ self_reconcile_tc_after_update >/dev/null \
     grep -q 'systemctl mask qemu-guest-agent.service' "$S/log" || qfail 'service not masked'
     grep -qx 'Pin-Priority: -1' "$QGA_APT_PIN_FILE" || qfail 'apt pin not written'
     grep -q '^#' "$QGA_APT_PIN_FILE" && qfail 'apt pin uses # comments that old apt rejects'
+    # qemu-guest-agent-hwe provides qemu-guest-agent: the pin must cover it too.
+    grep -qx 'Package: qemu-guest-agent\*' "$QGA_APT_PIN_FILE" || qfail 'apt pin does not cover -hwe'
     OUTPUT=$(qga_remove <<< y 2>&1)
     [[ "$OUTPUT" = *'无需卸载'* ]] || qfail "masked leftovers reported as installed: $OUTPUT"
     qga_audit_line >/dev/null 2>&1 || qfail 'audit flagged a removed agent'
@@ -1739,6 +1741,20 @@ self_reconcile_tc_after_update >/dev/null \
     [ ! -e "$QGA_APT_PIN_FILE" ] && [ -e "$S/pkg" ] || qfail 'restore left pin or skipped install'
     grep -q 'systemctl unmask qemu-guest-agent.service' "$S/log" || qfail 'restore did not unmask'
     [[ "$OUTPUT" = *'未配置 QGA 通道'* ]] || qfail "restore without channel: $OUTPUT"
+
+    # Ubuntu 26.04's qemu-guest-agent-hwe is the same agent under another package name:
+    # detected, purged by its own name, and put back by restore.
+    echo qemu-guest-agent-hwe > "$S/pkg"; : > "$S/log"
+    qga_detect
+    [ -n "$QGA_VERSION" ] && [ "$(qga_pkg_name)" = qemu-guest-agent-hwe ] || qfail '-hwe package not detected'
+    OUTPUT=$(qga_remove <<< y 2>&1) || qfail "-hwe removal failed: $OUTPUT"
+    grep -q 'purge -y qemu-guest-agent-hwe' "$S/log" || qfail '-hwe purged under the wrong name'
+    [ ! -e "$S/pkg" ] || qfail '-hwe package left installed'
+    OUTPUT=$(qga_restore <<< y 2>&1) || qfail "-hwe restore failed: $OUTPUT"
+    [ "$(cat "$S/pkg")" = qemu-guest-agent-hwe ] || qfail "restore installed $(cat "$S/pkg") instead of -hwe"
+    printf 'Explanation: removed-package=curl\n' > "$QGA_APT_PIN_FILE"; rm -f "$S/pkg"
+    [ "$(qga_restore_pkg_name)" = qemu-guest-agent ] || qfail 'restore trusted an unknown package name'
+    rm -f "$QGA_APT_PIN_FILE"
 )
 
 echo "Fault injection tests passed."
