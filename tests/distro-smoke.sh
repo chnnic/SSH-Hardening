@@ -12,4 +12,7 @@ case "${EXPECTED_PM:-}" in
     *) echo "Unknown EXPECTED_PM=${EXPECTED_PM:-}" >&2; exit 1 ;;
 esac
 
+# Installs and removes a real package: only inside the disposable CI containers.
+[ "${QGA_REAL_PACKAGE_TEST:-}" != 1 ] || bash "$ROOT/tests/qga-distro.sh"
+
 echo "Distribution smoke test passed for $EXPECTED_PM."
