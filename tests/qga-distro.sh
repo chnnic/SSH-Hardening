@@ -2,7 +2,8 @@
 # Real-package QEMU Guest Agent test: installs qemu-guest-agent, runs a real qemu-ga on a unix
 # socket, compares the module's RPC verdicts with the agent's own guest-info answer, then removes
 # and restores the package. It changes installed packages, so it only runs in the disposable
-# containers of distro-smoke.yml (QGA_REAL_PACKAGE_TEST=1).
+# containers of distro-smoke.yml and on the CI runner itself, which adds a real systemd
+# (QGA_REAL_PACKAGE_TEST=1).
 set -euo pipefail
 
 [ "${QGA_REAL_PACKAGE_TEST:-}" = 1 ] || { echo "QGA distro test skipped (QGA_REAL_PACKAGE_TEST is not 1)."; exit 0; }
@@ -31,7 +32,7 @@ fail() { echo "QGA distro: $*" >&2; exit 1; }
 MISMATCHES=0
 
 case "${EXPECTED_PM:-}" in
-    apt) apt-get install -y qemu-guest-agent >/dev/null ;;
+    apt) apt-get update -qq >/dev/null; apt-get install -y qemu-guest-agent >/dev/null ;;
     apk) apk add --no-cache qemu-guest-agent >/dev/null ;;
     dnf) dnf install -y qemu-guest-agent >/dev/null ;;
     *) fail "unknown EXPECTED_PM=${EXPECTED_PM:-}" ;;
@@ -157,6 +158,13 @@ fi
 
 # Removal: a running agent, the real package manager, then restore.
 start_agent || fail 'qemu-ga does not restart with default options'
+if systemd_available; then
+    qga_detect
+    case "$QGA_SVC" in
+        static|enabled|indirect|disabled) echo "ok   systemd unit state before removal: $QGA_SVC" ;;
+        *) fail "unexpected unit state before removal: $QGA_SVC" ;;
+    esac
+fi
 BLOCKERS=$(qga_removal_blockers)
 [ -z "$BLOCKERS" ] || fail "unexpected removal blockers: $BLOCKERS"
 REMOVED_PID="$AGENT_PID"
@@ -172,6 +180,13 @@ if [ "$EXPECTED_PM" = apt ]; then
     grep -qiE '^(W|E):' <<< "$POLICY" && fail "apt complains about the pin file: $POLICY"
     apt-get -s install qemu-guest-agent >/dev/null 2>&1 && fail 'apt pin does not block reinstall'
 fi
+if systemd_available; then
+    # The mask must survive the package purge and be what detection reports.
+    [ "$(systemctl is-enabled qemu-guest-agent 2>/dev/null || true)" = masked ] || fail 'unit not masked after removal'
+    [ "$(qga_service_state)" = masked ] || fail "masked unit reported as $(qga_service_state)"
+    systemctl start qemu-guest-agent >/dev/null 2>&1 && fail 'masked unit can still be started'
+    echo "ok   systemd mask"
+fi
 OUTPUT=$(qga_remove <<< y 2>&1)
 [[ "$OUTPUT" = *'无需卸载'* ]] || fail "second removal did not report a clean system: $OUTPUT"
 echo "ok   removal"
@@ -179,6 +194,11 @@ echo "ok   removal"
 OUTPUT=$(qga_restore <<< y 2>&1) || fail "restore failed: $OUTPUT"
 [ -n "$(qga_pkg_version || true)" ] || fail "package not reinstalled: $OUTPUT"
 [ ! -e "$QGA_APT_PIN_FILE" ] || fail 'restore left the apt pin'
+if systemd_available; then
+    case "$(qga_service_state)" in
+        masked|absent) fail "unit still $(qga_service_state) after restore" ;;
+    esac
+fi
 echo "ok   restore"
 
 echo "QGA distro test passed for $EXPECTED_PM."
