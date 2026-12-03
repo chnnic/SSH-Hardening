@@ -121,20 +121,57 @@ qga_service_state() {
     fi
 }
 
-# guest-ssh-* 自 QEMU 5.2 起才有；按软件包版本判断，版本未知时按存在处理。
+# 向 qemu-ga 程序本身查询版本和支持的选项（只在代理运行时调用；程序路径来自 root 进程
+# 或系统目录）。不同版本认的配置键不同，靠猜会把没生效的禁用项报成“已禁用”。
+qga_probe_binary() {
+    QGA_AGENT_VERSION=""; QGA_HELP=""
+    if [ -n "${QGA_BIN:-}" ] && [ -x "$QGA_BIN" ]; then
+        QGA_HELP=$("$QGA_BIN" --help 2>&1 || true)
+        QGA_AGENT_VERSION=$("$QGA_BIN" --version 2>/dev/null |
+            sed -n 's/^QEMU Guest Agent \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -1)
+    fi
+    if [ -z "$QGA_AGENT_VERSION" ] && [ -n "${QGA_VERSION:-}" ]; then
+        QGA_AGENT_VERSION=$(printf '%s\n' "${QGA_VERSION#*:}" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+    fi
+    return 0
+}
+
+# 代理版本不低于 主.次 时返回 0，低于返回 1，版本未知返回 2。
+qga_version_at_least() {
+    local MAJOR="${QGA_AGENT_VERSION:-}" MINOR
+    MINOR="${MAJOR#*.}"; MAJOR="${MAJOR%%.*}"
+    case "$MAJOR" in ''|*[!0-9]*) return 2 ;; esac
+    case "$MINOR" in ''|*[!0-9]*) return 2 ;; esac
+    [ "$MAJOR" -gt "$1" ] && return 0
+    [ "$MAJOR" -eq "$1" ] && [ "$MINOR" -ge "$2" ] && return 0
+    return 1
+}
+
+# guest-ssh-* 自 QEMU 5.2 起才有；版本未知时按存在处理。
 qga_rpc_supported() {
-    local RPC="$1" V="${QGA_VERSION:-}" MAJOR MINOR
-    [ "$RPC" = guest-ssh-add-authorized-keys ] || return 0
-    V="${V#*:}"
-    MAJOR="${V%%.*}"; V="${V#*.}"; MINOR="${V%%[!0-9]*}"
-    case "$MAJOR$MINOR" in ''|*[!0-9]*) return 0 ;; esac
-    [ -n "$MINOR" ] || return 0
-    [ "$MAJOR" -gt 5 ] || { [ "$MAJOR" -eq 5 ] && [ "$MINOR" -ge 2 ]; }
+    local RC=0
+    [ "$1" = guest-ssh-add-authorized-keys ] || return 0
+    qga_version_at_least 5 2 || RC=$?
+    [ "$RC" != 1 ]
+}
+
+# 配置文件里的键是否被当前版本采纳（不认的键会被 qemu-ga 静默忽略）：
+#   block-rpcs / allow-rpcs 以 --help 是否列出同名选项为准；
+#   blacklist 是旧名，9.1 起移除，只在版本已知且更低时算数。
+# 拿不到 --help 或版本时一律按未采纳处理，宁可多报风险。
+qga_conf_key_honored() {
+    local RC=0
+    case "$1" in
+        block-rpcs|allow-rpcs) case "${QGA_HELP:-}" in *"--$1"*) return 0 ;; esac; return 1 ;;
+        blacklist) qga_version_at_least 9 1 || RC=$?; [ "$RC" = 1 ] ;;
+        *) return 1 ;;
+    esac
 }
 
 # 判断运行中的代理是否放行某个 RPC：读取进程参数（-b/--block-rpcs/--blacklist、
 # -a/--allow-rpcs、-c/--config）、环境变量 QGA_CONF 与配置文件。白名单优先；列表只以逗号
 # 分隔（qemu-ga 不接受分号）。RHEL 系默认用白名单，不含 guest-exec 与 guest-file-*。
+# 依赖 qga_probe_binary 得到的 QGA_HELP / QGA_AGENT_VERSION 判断配置键是否生效。
 qga_rpc_allowed() {
     local PID="$1" RPC="$2" ARGS ARG NEXT="" BLOCK="" ALLOW="" CONF="$QGA_CONF_FILE" LINE KEY VALUE SECTION=""
     ARGS=$(tr '\0' '\n' 2>/dev/null < "$QGA_PROC_DIR/$PID/cmdline") || return 0
@@ -173,6 +210,7 @@ qga_rpc_allowed() {
             KEY="${LINE%%=*}"; VALUE="${LINE#*=}"
             KEY="${KEY%"${KEY##*[![:space:]]}"}"
             VALUE="${VALUE#"${VALUE%%[![:space:]]*}"}"
+            qga_conf_key_honored "$KEY" || continue
             case "$KEY" in
                 block-rpcs|blacklist) BLOCK="$BLOCK,$VALUE" ;;
                 allow-rpcs) ALLOW="$ALLOW,$VALUE" ;;
@@ -195,9 +233,10 @@ qga_detect() {
     QGA_BIN=$(qga_binary || true)
     QGA_SVC=$(qga_service_state)
     if qga_channel_present; then QGA_HAS_CHANNEL=1; else QGA_HAS_CHANNEL=0; fi
-    QGA_EXPOSED=""
+    QGA_EXPOSED=""; QGA_AGENT_VERSION=""; QGA_HELP=""
     if [ -n "$QGA_PIDS" ]; then
         local RPC
+        qga_probe_binary
         for RPC in $QGA_DANGER_RPCS; do
             qga_rpc_supported "$RPC" || continue
             if qga_rpc_allowed "${QGA_PIDS%% *}" "$RPC"; then

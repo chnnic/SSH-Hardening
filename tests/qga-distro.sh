@@ -59,7 +59,11 @@ while b'\n' not in buf:
     if not chunk:
         break
     buf += chunk
-commands = json.loads(buf.split(b'\n')[0])['return']['supported_commands']
+reply = json.loads(buf.split(b'\n')[0])
+if 'return' not in reply:
+    # guest-info itself is disabled: there is nothing to compare against.
+    sys.exit(3)
+commands = reply['return']['supported_commands']
 enabled = {c['name'] for c in commands if c['enabled']}
 print(' '.join(r for r in sys.argv[2:] if r in enabled))
 TRUTH_EOF
@@ -83,9 +87,11 @@ start_agent() {
 
 # The module must report exactly the dangerous RPCs the running agent says are enabled.
 check_case() {
-    local LABEL="$1" WANT
+    local LABEL="$1" WANT RC=0
     # shellcheck disable=SC2086 # the RPC list is split on purpose
-    WANT=$(python3 "$TMP/truth.py" "$TMP/qga.sock" $QGA_DANGER_RPCS) || fail "$LABEL: agent did not answer guest-info"
+    WANT=$(python3 "$TMP/truth.py" "$TMP/qga.sock" $QGA_DANGER_RPCS) || RC=$?
+    [ "$RC" != 3 ] || { echo "skip $LABEL: guest-info is disabled, nothing to compare"; return 0; }
+    [ "$RC" = 0 ] || fail "$LABEL: agent did not answer guest-info"
     qga_detect
     [ "$QGA_PIDS" = "$AGENT_PID" ] || fail "$LABEL: process not detected (module: '$QGA_PIDS', real: $AGENT_PID)"
     [ "$QGA_BIN" = "$BIN" ] || fail "$LABEL: binary '$QGA_BIN' differs from $BIN"
