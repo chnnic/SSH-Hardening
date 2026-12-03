@@ -27,33 +27,56 @@ qga_pkg_manager() {
     fi
 }
 
-# OpenWrt 的包名是 qemu-ga，其余发行版都是 qemu-guest-agent。
-qga_pkg_name() {
-    [ "$(qga_pkg_manager)" = opkg ] && echo qemu-ga || echo "$QGA_PKG"
+# 同一个代理的包名：OpenWrt 叫 qemu-ga；Ubuntu 26.04 起另有 qemu-guest-agent-hwe，
+# 它提供 qemu-guest-agent，只屏蔽原名时 apt 会改装它。
+qga_pkg_candidates() {
+    case "$(qga_pkg_manager)" in
+        opkg) echo qemu-ga ;;
+        apt) echo "$QGA_PKG ${QGA_PKG}-hwe" ;;
+        *) echo "$QGA_PKG" ;;
+    esac
 }
 
-# 已安装时输出版本号并返回 0。dpkg 的 config-files 残留不算已安装。
-qga_pkg_version() {
-    local VER=""
+# 指定包已安装时输出版本号并返回 0。dpkg 的 config-files 残留不算已安装。
+qga_pkg_version_of() {
+    local NAME="$1" VER=""
     case "$(qga_pkg_manager)" in
         apt)
-            dpkg-query -W -f='${Status}\n' "$QGA_PKG" 2>/dev/null | grep -q 'install ok installed' || return 1
-            VER=$(dpkg-query -W -f='${Version}' "$QGA_PKG" 2>/dev/null) ;;
+            dpkg-query -W -f='${Status}\n' "$NAME" 2>/dev/null | grep -q 'install ok installed' || return 1
+            VER=$(dpkg-query -W -f='${Version}' "$NAME" 2>/dev/null) ;;
         rpm)
-            rpm -q "$QGA_PKG" >/dev/null 2>&1 || return 1
-            VER=$(rpm -q --qf '%{VERSION}-%{RELEASE}' "$QGA_PKG" 2>/dev/null) ;;
+            rpm -q "$NAME" >/dev/null 2>&1 || return 1
+            VER=$(rpm -q --qf '%{VERSION}-%{RELEASE}' "$NAME" 2>/dev/null) ;;
         apk)
-            apk info -e "$QGA_PKG" >/dev/null 2>&1 || return 1
-            VER=$(apk info -v 2>/dev/null | sed -n "s/^${QGA_PKG}-\([0-9].*\)\$/\1/p" | head -1) ;;
+            apk info -e "$NAME" >/dev/null 2>&1 || return 1
+            VER=$(apk info -v 2>/dev/null | sed -n "s/^${NAME}-\([0-9].*\)\$/\1/p" | head -1) ;;
         opkg)
-            VER=$(opkg list-installed 2>/dev/null | awk '$1 == "qemu-ga" {print $3; exit}')
+            VER=$(opkg list-installed 2>/dev/null | awk -v n="$NAME" '$1 == n {print $3; exit}')
             [ -n "$VER" ] || return 1 ;;
         pacman)
-            VER=$(pacman -Q "$QGA_PKG" 2>/dev/null | awk '{print $2}')
+            VER=$(pacman -Q "$NAME" 2>/dev/null | awk '{print $2}')
             [ -n "$VER" ] || return 1 ;;
         *) return 1 ;;
     esac
     echo "${VER:-未知版本}"
+}
+
+# 已安装的那个包名；都没装时输出默认包名（供安装使用）。
+qga_pkg_name() {
+    local NAME FIRST=""
+    for NAME in $(qga_pkg_candidates); do
+        [ -n "$FIRST" ] || FIRST="$NAME"
+        qga_pkg_version_of "$NAME" >/dev/null && { echo "$NAME"; return 0; }
+    done
+    echo "$FIRST"
+}
+
+qga_pkg_version() {
+    local NAME
+    for NAME in $(qga_pkg_candidates); do
+        qga_pkg_version_of "$NAME" && return 0
+    done
+    return 1
 }
 
 # 按进程名扫描 /proc，不依赖 pgrep（BusyBox / 精简系统可能没有）。
@@ -369,24 +392,37 @@ qga_kill_leftovers() {
     [ -z "$(qga_pids)" ]
 }
 
+# Package 用通配符覆盖 -hwe 等同功能的包；说明用 Explanation 行（旧版 apt 不认 # 注释），
+# 并记下被卸载的包名供恢复时使用。
 qga_write_apt_pin() {
-    local DIR TMP
+    local NAME="$1" DIR TMP
     DIR=$(dirname "$QGA_APT_PIN_FILE")
     [ -d "$DIR" ] || return 0
     TMP=$(mktemp "$DIR/.vps-tools-qga.XXXXXX") || return 1
-    cat > "$TMP" << 'QGA_PIN_EOF'
-Explanation: 由 VPS 开荒脚本写入，阻止 qemu-guest-agent 被重新安装。
-Explanation: 在脚本「安全与诊断 - QEMU Guest Agent - 恢复」中会自动删除本文件。
-Package: qemu-guest-agent
-Pin: release *
-Pin-Priority: -1
-QGA_PIN_EOF
+    printf '%s\n' \
+        "Explanation: 由 VPS 开荒脚本写入，阻止 qemu-guest-agent 被重新安装。" \
+        "Explanation: 在脚本「安全与诊断 - QEMU Guest Agent - 恢复」中会自动删除本文件。" \
+        "Explanation: removed-package=${NAME}" \
+        "Package: ${QGA_PKG}*" \
+        "Pin: release *" \
+        "Pin-Priority: -1" > "$TMP"
     chmod 644 "$TMP" && mv -f "$TMP" "$QGA_APT_PIN_FILE" || { rm -f "$TMP"; return 1; }
 }
 
+# 恢复时装回被卸载的那个包；记录缺失或不是已知包名时用默认包名。
+qga_restore_pkg_name() {
+    local SAVED NAME
+    SAVED=$(sed -n 's/^Explanation: removed-package=//p' "$QGA_APT_PIN_FILE" 2>/dev/null | head -1)
+    for NAME in $(qga_pkg_candidates); do
+        [ "$NAME" = "$SAVED" ] && { echo "$NAME"; return 0; }
+    done
+    qga_pkg_name
+}
+
 qga_remove() {
-    local BLOCKERS PLAN=() FAILED=0
+    local BLOCKERS PLAN=() FAILED=0 NAME
     qga_detect
+    NAME=$(qga_pkg_name)
     if ! qga_found; then
         info "未发现 QEMU Guest Agent，无需卸载"
         return 0
@@ -408,7 +444,7 @@ qga_remove() {
 
     [ -z "$QGA_PIDS" ] || PLAN+=("停止进程 qemu-ga（PID $QGA_PIDS）")
     [ "$QGA_SVC" = absent ] || [ "$QGA_SVC" = masked ] || PLAN+=("关闭 ${QGA_UNIT} 服务自启")
-    [ -z "$QGA_VERSION" ] || PLAN+=("卸载软件包 $(qga_pkg_name) ${QGA_VERSION}（含配置）")
+    [ -z "$QGA_VERSION" ] || PLAN+=("卸载软件包 ${NAME} ${QGA_VERSION}（含配置）")
     systemd_available && PLAN+=("屏蔽 ${QGA_UNIT}.service，防止通道出现时被自动拉起")
     [ "$(qga_pkg_manager)" != apt ] || PLAN+=("写入 ${QGA_APT_PIN_FILE}，阻止以后被重新安装")
     confirm_change_preview "卸载 QEMU Guest Agent" "${PLAN[@]}" || { warn "已取消"; return 0; }
@@ -429,7 +465,7 @@ qga_remove() {
         svc_daemon_reload
     fi
     if [ "$(qga_pkg_manager)" = apt ]; then
-        qga_write_apt_pin || { warn "无法写入 ${QGA_APT_PIN_FILE}"; FAILED=1; }
+        qga_write_apt_pin "$NAME" || { warn "无法写入 ${QGA_APT_PIN_FILE}"; FAILED=1; }
     fi
 
     qga_detect
@@ -449,7 +485,7 @@ qga_remove() {
 
 qga_restore() {
     local NAME
-    NAME=$(qga_pkg_name)
+    NAME=$(qga_restore_pkg_name)
     confirm_change_preview "恢复 QEMU Guest Agent" \
         "删除 ${QGA_APT_PIN_FILE}（如存在）" \
         "取消屏蔽 ${QGA_UNIT}.service" \

@@ -734,7 +734,7 @@ tests/smoke.sh
 
 | 版本 | 主要变更 |
 |------|---------|
-| **V3.13.12** | 安全与诊断新增「15 QEMU Guest Agent」（CLI `--qga-menu`）：识别宿主机 QGA 通道、软件包、进程和服务，解析进程参数与 `/etc/qemu/qemu-ga.conf` 的 RPC 黑白名单，标出宿主机能否以 root 执行命令、读写文件、修改密码、写入 SSH 公钥；卸载时先检查不会连带删除其他软件包，停止进程并卸载软件包，屏蔽 systemd 服务防止通道出现时被拉起，apt 系写入 Pin 阻止重装；可一键恢复。系统安全体检同步显示 QGA 状态 |
+| **V3.13.12** | 安全与诊断新增「15 QEMU Guest Agent」（CLI `--qga-menu`）：识别宿主机 QGA 通道、软件包、进程和服务，解析进程参数与 `/etc/qemu/qemu-ga.conf` 的 RPC 黑白名单，标出宿主机能否以 root 执行命令、读写文件、修改密码、写入 SSH 公钥；卸载时先检查不会连带删除其他软件包，停止进程并卸载软件包，屏蔽 systemd 服务防止通道出现时被拉起，apt 系写入 Pin 阻止重装（含 Ubuntu 26.04 的 `qemu-guest-agent-hwe`）；可一键恢复。配置项是否生效按 qemu-ga 实际支持的选项和版本判断，拿不准时按“未禁用”提示。系统安全体检同步显示 QGA 状态 |
 | **V3.13.11** | 修复 conntrack 表满丢包：NFT 转发和 iptables 本地转发此前从不调整 conntrack，新内核 1GB 内存默认上限仅约 7680，连接一多就 `table full, dropping packet`。BBR 菜单新增「c conntrack 调优」：按内存调大上限（1GB → 131072，只升不降）、established 超时缩短为 2 小时、time_wait 30 秒（只缩不延长），写入 BBR 配置并记录基线、开机预加载 `nf_conntrack`；NFT / iptables 转发规则生效后（以及进入 NFT 菜单时）自动调用。BBR 落地机、线路落地机和未开内核转发的中转机预设也会调整（此前只有中转机 + 内核转发才调整），默认预设在 conntrack 已加载时同样调整；BBR 与 NFT 菜单显示 conntrack 使用率并在接近满载时警告。升级后进入一次 NFT 菜单或在 BBR 菜单选 `c` 即可生效 |
 | **V3.13.10** | DDNS 菜单新增「8 查看凭据」：默认打码显示已保存的 Cloudflare Token 或华为云 AK/SK，确认后才显示完整值；Cloudflare 可用只读请求检测 Token 是否有效、能否访问主域名；凭据文件权限不是 600 时给出修复命令；未安装但保留历史配置时同样可查看 |
 | **V3.13.9** | 零散问题收尾：SELinux 启用时改 SSH 端口前先用 semanage 放行（缺少时自动安装），OpenWrt + openssh 用 init 脚本重启 sshd；chrony 只有选中时间源才算同步成功，HTTPS 校时偏差在 2 秒内不再改时；时区必须是 zoneinfo 下真实的 TZif 文件，timedatectl 失败时回退并如实报告；Caddy 二进制回退下载改用带版本号的资产并校验 SHA-512；Compose 默认按项目分目录，覆盖已有文件前显示差异并备份；Debian resolvconf 改写 head（原先的 -x 无效），静态 DNS 同步写入 dhclient supersede；EL8 使用 PowerTools，恢复默认源时只启用原本启用的仓库，换源增加预览和审计；Swap 状态改读 /proc/swaps，兼容 BusyBox |

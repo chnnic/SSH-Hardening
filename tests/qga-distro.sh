@@ -178,19 +178,15 @@ if [ "$EXPECTED_PM" = apt ]; then
     [ -f "$QGA_APT_PIN_FILE" ] || fail 'apt pin missing'
     POLICY=$(apt-cache policy qemu-guest-agent 2>&1)
     grep -qiE '^(W|E):' <<< "$POLICY" && fail "apt complains about the pin file: $POLICY"
-    if apt-get -s install qemu-guest-agent >/dev/null 2>&1; then
-        # DIAGNOSTIC (temporary): find a pin form this apt honours.
-        apt-get --version | head -1
-        cat "$QGA_APT_PIN_FILE"
-        echo "$POLICY"
-        apt-get -s install qemu-guest-agent 2>&1 | tail -8
-        for FORM in 'release a=*' 'version *' 'origin *' 'release o=*' 'release l=*'; do
-            printf 'Package: qemu-guest-agent\nPin: %s\nPin-Priority: -1\n' "$FORM" > "$QGA_APT_PIN_FILE"
-            if apt-get -s install qemu-guest-agent >/dev/null 2>&1; then R=ignored; else R=blocks; fi
-            echo "pin form [$FORM]: $R; candidate: $(apt-cache policy qemu-guest-agent 2>&1 | grep -i candidate)"
-        done
-        fail 'apt pin does not block reinstall'
-    fi
+    # Nothing may bring the agent back: neither the package itself nor a package providing it
+    # (Ubuntu 26.04 has qemu-guest-agent-hwe).
+    for PKG in qemu-guest-agent qemu-guest-agent-hwe; do
+        if apt-get -s install "$PKG" >/dev/null 2>&1; then
+            apt-cache policy qemu-guest-agent qemu-guest-agent-hwe 2>&1 || true
+            apt-get -s install "$PKG" 2>&1 | tail -8
+            fail "apt pin does not block installing $PKG"
+        fi
+    done
 fi
 if systemd_available; then
     # The mask must survive the package purge and be what detection reports.
@@ -212,5 +208,17 @@ if systemd_available; then
     esac
 fi
 echo "ok   restore"
+
+# The same agent under its other package name, where the archive has it.
+if [ "$EXPECTED_PM" = apt ] && apt-cache show qemu-guest-agent-hwe >/dev/null 2>&1; then
+    apt-get install -y qemu-guest-agent-hwe >/dev/null
+    qga_detect
+    [ -n "$QGA_VERSION" ] && [ "$(qga_pkg_name)" = qemu-guest-agent-hwe ] || fail '-hwe package not detected'
+    OUTPUT=$(qga_remove <<< y 2>&1) || fail "-hwe removal failed: $OUTPUT"
+    [ -z "$(qga_pkg_version || true)" ] || fail '-hwe package still installed'
+    OUTPUT=$(qga_restore <<< y 2>&1) || fail "-hwe restore failed: $OUTPUT"
+    [ "$(qga_pkg_name)" = qemu-guest-agent-hwe ] && [ -n "$(qga_pkg_version || true)" ] || fail "-hwe not restored: $OUTPUT"
+    echo "ok   -hwe package"
+fi
 
 echo "QGA distro test passed for $EXPECTED_PM."
