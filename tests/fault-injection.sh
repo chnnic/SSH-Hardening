@@ -1606,8 +1606,13 @@ self_reconcile_tc_after_update >/dev/null \
     qga_rpc_allowed 123 guest-exec && qfail 'allow list did not block guest-exec'
     qga_rpc_allowed 123 guest-shutdown || qfail 'allow list blocked an allowed RPC'
     set_cmdline /usr/sbin/qemu-ga
-    printf '[general]\nblock-rpcs = guest-exec;guest-set-user-password\n' > "$QGA_CONF_FILE"
+    printf '[general]\nblock-rpcs = guest-exec, guest-set-user-password\n' > "$QGA_CONF_FILE"
     qga_rpc_allowed 123 guest-set-user-password && qfail 'config block-rpcs ignored'
+    # qemu-ga only splits on commas: a ";" list blocks nothing and must not read as safe.
+    printf '[general]\nblock-rpcs = guest-exec;guest-set-user-password\n' > "$Q/semicolon.conf"
+    set_cmdline /usr/sbin/qemu-ga -c "$Q/semicolon.conf"
+    qga_rpc_allowed 123 guest-exec || qfail 'semicolon list treated as blocking'
+    set_cmdline /usr/sbin/qemu-ga
     qga_rpc_allowed 123 guest-file-open || qfail 'config blocked an unlisted RPC'
     printf '[general]\nallow-rpcs=guest-ping\n' > "$Q/custom.conf"
     set_cmdline /usr/sbin/qemu-ga -c "$Q/custom.conf"
@@ -1654,6 +1659,11 @@ self_reconcile_tc_after_update >/dev/null \
         return 0
     }
 
+    # A blocked RPC at the end of the list must not make detection fail under "set -e".
+    set_cmdline /usr/sbin/qemu-ga -b guest-ssh-add-authorized-keys
+    qga_detect || qfail 'detection returned non-zero'
+    [ "$QGA_EXPOSED" = 'guest-exec guest-file-open guest-set-user-password' ] || qfail "exposed RPCs with -b: $QGA_EXPOSED"
+    set_cmdline /usr/sbin/qemu-ga
     qga_detect
     [ "$QGA_EXPOSED" = 'guest-exec guest-file-open guest-set-user-password guest-ssh-add-authorized-keys' ] || qfail "exposed RPCs wrong: $QGA_EXPOSED"
     OUTPUT=$(qga_status_print 2>&1)
