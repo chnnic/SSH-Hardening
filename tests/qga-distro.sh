@@ -12,7 +12,14 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TMP=$(mktemp -d)
 AGENT_PID=""
 stop_agent() {
-    [ -z "$AGENT_PID" ] || kill "$AGENT_PID" 2>/dev/null || true
+    local TRIES=50
+    [ -n "$AGENT_PID" ] || return 0
+    kill "$AGENT_PID" 2>/dev/null || true
+    while kill -0 "$AGENT_PID" 2>/dev/null && [ "$TRIES" -gt 0 ]; do
+        TRIES=$((TRIES - 1))
+        sleep 0.1
+    done
+    kill -9 "$AGENT_PID" 2>/dev/null || true
     AGENT_PID=""
 }
 cleanup() { stop_agent; rm -rf "$TMP"; }
@@ -105,7 +112,7 @@ esac
 
 # Configuration file keys and separators, through both QGA_CONF and -c/--config.
 for KEY in block-rpcs blacklist allow-rpcs; do
-    for SEP in ',' ';'; do
+    for SEP in ',' ', ' ';'; do
         LIST="guest-exec${SEP}guest-file-open"
         [ "$KEY" != allow-rpcs ] || LIST="guest-info${SEP}guest-ping${SEP}guest-sync${SEP}guest-sync-delimited${SEP}guest-exec"
         printf '[general]\n%s = %s\n' "$KEY" "$LIST" > "$TMP/qga.conf"

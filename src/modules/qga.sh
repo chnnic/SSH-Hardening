@@ -133,8 +133,8 @@ qga_rpc_supported() {
 }
 
 # 判断运行中的代理是否放行某个 RPC：读取进程参数（-b/--block-rpcs/--blacklist、
-# -a/--allow-rpcs、-c/--config）、环境变量 QGA_CONF 与配置文件。白名单优先；
-# RHEL 系默认已屏蔽 guest-exec。
+# -a/--allow-rpcs、-c/--config）、环境变量 QGA_CONF 与配置文件。白名单优先；列表只以逗号
+# 分隔（qemu-ga 不接受分号）。RHEL 系默认用白名单，不含 guest-exec 与 guest-file-*。
 qga_rpc_allowed() {
     local PID="$1" RPC="$2" ARGS ARG NEXT="" BLOCK="" ALLOW="" CONF="$QGA_CONF_FILE" LINE KEY VALUE
     ARGS=$(tr '\0' '\n' 2>/dev/null < "$QGA_PROC_DIR/$PID/cmdline") || return 0
@@ -167,9 +167,9 @@ qga_rpc_allowed() {
             esac
         done < "$CONF"
     fi
-    BLOCK=",$(printf '%s' "$BLOCK" | tr ';' ','),"
-    if [ -n "${ALLOW//[,;]/}" ]; then
-        ALLOW=",$(printf '%s' "$ALLOW" | tr ';' ','),"
+    BLOCK=",$BLOCK,"
+    if [ -n "${ALLOW//,/}" ]; then
+        ALLOW=",$ALLOW,"
         case "$ALLOW" in *",$RPC,"*) return 0 ;; *) return 1 ;; esac
     fi
     case "$BLOCK" in *",$RPC,"*) return 1 ;; esac
@@ -188,9 +188,12 @@ qga_detect() {
         local RPC
         for RPC in $QGA_DANGER_RPCS; do
             qga_rpc_supported "$RPC" || continue
-            qga_rpc_allowed "${QGA_PIDS%% *}" "$RPC" && QGA_EXPOSED="${QGA_EXPOSED:+$QGA_EXPOSED }$RPC"
+            if qga_rpc_allowed "${QGA_PIDS%% *}" "$RPC"; then
+                QGA_EXPOSED="${QGA_EXPOSED:+$QGA_EXPOSED }$RPC"
+            fi
         done
     fi
+    return 0
 }
 
 qga_found() {
