@@ -1577,7 +1577,19 @@ self_reconcile_tc_after_update >/dev/null \
     Q="$TMP/qga"
     mkdir -p "$Q/proc/123" "$Q/proc/456" "$Q/virtio" "$Q/sys" "$Q/apt/preferences.d"
     QGA_PROC_DIR="$Q/proc"; QGA_VIRTIO_DIR="$Q/virtio"; QGA_SYS_VIRTIO_DIR="$Q/sys"
-    QGA_CONF_FILE="$Q/qemu-ga.conf"; QGA_BIN_PATHS="$Q/none"
+    QGA_CONF_FILE="$Q/qemu-ga.conf"; QGA_BIN_PATHS="$Q/bin/qemu-ga"
+    # Stand-in for the real program: detection asks it for its version and options.
+    fake_binary() {
+        mkdir -p "$Q/bin"
+        printf '%s\n' '#!/bin/sh' 'case "$1" in' \
+            '  --version) echo "QEMU Guest Agent 8.2.2" ;;' \
+            '  --help) echo "  -b, --block-rpcs  LIST"; echo "  -a, --allow-rpcs  LIST" ;;' \
+            'esac' > "$Q/bin/qemu-ga"
+        chmod +x "$Q/bin/qemu-ga"
+    }
+    fake_binary
+    QGA_BIN="$Q/bin/qemu-ga"; qga_probe_binary
+    [ "$QGA_AGENT_VERSION" = 8.2 ] || qfail "agent version not read from the program: $QGA_AGENT_VERSION"
     QGA_APT_PIN_FILE="$Q/apt/preferences.d/vps-tools-no-qemu-guest-agent"
     qfail() { echo "QGA: $*" >&2; exit 1; }
     set_cmdline() { printf '%s\0' "$@" > "$Q/proc/123/cmdline"; }
@@ -1628,14 +1640,34 @@ self_reconcile_tc_after_update >/dev/null \
     set_cmdline /usr/sbin/qemu-ga
     printf 'LANG=C\0QGA_CONF=%s\0' "$Q/custom.conf" > "$Q/proc/123/environ"
     qga_rpc_allowed 123 guest-file-open && qfail 'QGA_CONF environment ignored'
-    rm -f "$QGA_CONF_FILE" "$Q/proc/123/environ"
+    rm -f "$Q/proc/123/environ"
+
+    # Config keys only count when this qemu-ga honours them; anything unknown counts as not
+    # disabled. Seen on real agents: 7.2 ignores allow-rpcs, 10.1 ignores blacklist.
+    printf '[general]\nallow-rpcs=guest-ping\n' > "$QGA_CONF_FILE"
+    qga_rpc_allowed 123 guest-exec && qfail 'allow-rpcs config ignored on a version that has it'
+    QGA_HELP='  -b, --block-rpcs  LIST'
+    qga_rpc_allowed 123 guest-exec || qfail 'allow-rpcs config trusted on a version without it'
+    printf '[general]\nblock-rpcs=guest-exec\n' > "$QGA_CONF_FILE"
+    QGA_HELP=''
+    qga_rpc_allowed 123 guest-exec || qfail 'block-rpcs config trusted without knowing the options'
+    printf '[general]\nblacklist=guest-exec\n' > "$QGA_CONF_FILE"
+    QGA_AGENT_VERSION=9.0; qga_rpc_allowed 123 guest-exec && qfail 'blacklist config ignored on 9.0'
+    QGA_AGENT_VERSION=2.12; qga_rpc_allowed 123 guest-exec && qfail 'blacklist config ignored on 2.12'
+    QGA_AGENT_VERSION=10.1; qga_rpc_allowed 123 guest-exec || qfail 'blacklist config trusted on 10.1'
+    QGA_AGENT_VERSION=''; qga_rpc_allowed 123 guest-exec || qfail 'blacklist config trusted on an unknown version'
+    rm -f "$QGA_CONF_FILE"
 
     # guest-ssh-* only exists from QEMU 5.2 on; unknown versions are assumed to have it.
-    QGA_VERSION='1:3.1+dfsg-8'; qga_rpc_supported guest-ssh-add-authorized-keys && qfail 'QEMU 3.1 reported guest-ssh RPCs'
-    QGA_VERSION='5.2.0-r3'; qga_rpc_supported guest-ssh-add-authorized-keys || qfail 'QEMU 5.2 lacks guest-ssh RPCs'
-    QGA_VERSION='9.1.0-15.el9'; qga_rpc_supported guest-ssh-add-authorized-keys || qfail 'QEMU 9.1 lacks guest-ssh RPCs'
-    QGA_VERSION='未知版本'; qga_rpc_supported guest-ssh-add-authorized-keys || qfail 'unknown version dropped guest-ssh RPCs'
-    QGA_VERSION='1:3.1+dfsg-8'; qga_rpc_supported guest-exec || qfail 'version gate applied to guest-exec'
+    QGA_AGENT_VERSION=3.1; qga_rpc_supported guest-ssh-add-authorized-keys && qfail 'QEMU 3.1 reported guest-ssh RPCs'
+    QGA_AGENT_VERSION=5.2; qga_rpc_supported guest-ssh-add-authorized-keys || qfail 'QEMU 5.2 lacks guest-ssh RPCs'
+    QGA_AGENT_VERSION=10.1; qga_rpc_supported guest-ssh-add-authorized-keys || qfail 'QEMU 10.1 lacks guest-ssh RPCs'
+    QGA_AGENT_VERSION=''; qga_rpc_supported guest-ssh-add-authorized-keys || qfail 'unknown version dropped guest-ssh RPCs'
+    QGA_AGENT_VERSION=3.1; qga_rpc_supported guest-exec || qfail 'version gate applied to guest-exec'
+    # Without the program, the package version is the fallback.
+    QGA_BIN=''; QGA_VERSION='1:3.1+dfsg-8+deb10u8'; qga_probe_binary
+    [ "$QGA_AGENT_VERSION" = 3.1 ] || qfail "package version fallback: $QGA_AGENT_VERSION"
+    QGA_BIN="$Q/bin/qemu-ga"; qga_probe_binary
 
     # apt + systemd fixture; state lives in files because detection runs in subshells.
     S="$Q/state"; mkdir -p "$S"
@@ -1661,8 +1693,8 @@ self_reconcile_tc_after_update >/dev/null \
         echo "apt-get $*" >> "$S/log"
         case "$*" in
             "-s purge qemu-guest-agent") echo 'Purg qemu-guest-agent [1:7.2]'; cat "$S/extra" 2>/dev/null ;;
-            *"purge -y qemu-guest-agent") rm -f "$S/pkg"; echo absent > "$S/unit" ;;
-            *"install -y qemu-guest-agent") : > "$S/pkg"; echo static > "$S/unit" ;;
+            *"purge -y qemu-guest-agent") rm -f "$S/pkg" "$Q/bin/qemu-ga"; echo absent > "$S/unit" ;;
+            *"install -y qemu-guest-agent") : > "$S/pkg"; fake_binary; echo static > "$S/unit" ;;
         esac
         return 0
     }
