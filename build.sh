@@ -27,6 +27,7 @@ PARTS=(
     src/modules/self-update.sh
     src/modules/nft.sh
     src/modules/ddns.sh
+    src/modules/qga.sh
     src/modules/main.sh
 )
 

@@ -37,6 +37,7 @@ VPS 开荒脚本 CLI
   --swap-menu            Swap 管理
   --system-toolbox-menu  安全与诊断
   --stun-test            STUN / UDP / NAT 检测
+  --qga-menu             QEMU Guest Agent 检测 / 卸载
   --hostname-menu        修改系统 hostname
   --docker-menu          Docker 管理
   --software-menu        软件与重装
@@ -284,6 +285,10 @@ case "${1:-}" in
         ;;
     --stun-test)
         stun_nat_quick
+        exit $?
+        ;;
+    --qga-menu)
+        qga_menu
         exit $?
         ;;
     --hostname-menu)
