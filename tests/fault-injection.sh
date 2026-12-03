@@ -1572,4 +1572,106 @@ self_reconcile_tc_after_update >/dev/null \
     [ "$(swap_active_list | awk -F'\t' '$1 == "/dev/vda2" { print $3 }')" = 1048572 ] || { echo "Swap size not parsed" >&2; exit 1; }
 )
 
+# QEMU Guest Agent: detection, RPC policy parsing, removal, and restore.
+(
+    Q="$TMP/qga"
+    mkdir -p "$Q/proc/123" "$Q/proc/456" "$Q/virtio" "$Q/sys" "$Q/apt/preferences.d"
+    QGA_PROC_DIR="$Q/proc"; QGA_VIRTIO_DIR="$Q/virtio"; QGA_SYS_VIRTIO_DIR="$Q/sys"
+    QGA_CONF_FILE="$Q/qemu-ga.conf"; QGA_BIN_PATHS="$Q/none"
+    QGA_APT_PIN_FILE="$Q/apt/preferences.d/vps-tools-no-qemu-guest-agent"
+    qfail() { echo "QGA: $*" >&2; exit 1; }
+    set_cmdline() { printf '%s\0' "$@" > "$Q/proc/123/cmdline"; }
+    printf 'qemu-ga\n' > "$Q/proc/123/comm"; printf 'sshd\n' > "$Q/proc/456/comm"
+    set_cmdline /usr/sbin/qemu-ga
+
+    [ "$(qga_pids)" = 123 ] || qfail 'process not detected by comm'
+    qga_channel_present && qfail 'channel reported without a virtio port'
+    mkdir -p "$Q/sys/vport1p1"; printf 'org.qemu.guest_agent.0\n' > "$Q/sys/vport1p1/name"
+    qga_channel_present || qfail 'channel name in sysfs not detected'
+
+    qga_rpc_allowed 123 guest-exec || qfail 'default agent should allow guest-exec'
+    set_cmdline /usr/sbin/qemu-ga --block-rpcs=guest-exec,guest-file-open
+    qga_rpc_allowed 123 guest-exec && qfail '--block-rpcs ignored'
+    qga_rpc_allowed 123 guest-file-open && qfail '--block-rpcs list not split'
+    qga_rpc_allowed 123 guest-set-user-password || qfail 'unlisted RPC treated as blocked'
+    set_cmdline /usr/sbin/qemu-ga -b guest-exec
+    qga_rpc_allowed 123 guest-exec && qfail '-b LIST ignored'
+    set_cmdline /usr/bin/qemu-ga --method=virtio-serial --allow-rpcs=guest-ping,guest-shutdown,guest-fsfreeze-freeze
+    qga_rpc_allowed 123 guest-exec && qfail 'allow list did not block guest-exec'
+    qga_rpc_allowed 123 guest-shutdown || qfail 'allow list blocked an allowed RPC'
+    set_cmdline /usr/sbin/qemu-ga
+    printf '[general]\nblock-rpcs = guest-exec;guest-set-user-password\n' > "$QGA_CONF_FILE"
+    qga_rpc_allowed 123 guest-set-user-password && qfail 'config block-rpcs ignored'
+    qga_rpc_allowed 123 guest-file-open || qfail 'config blocked an unlisted RPC'
+    printf '[general]\nallow-rpcs=guest-ping\n' > "$Q/custom.conf"
+    set_cmdline /usr/sbin/qemu-ga -c "$Q/custom.conf"
+    qga_rpc_allowed 123 guest-file-open && qfail '-c config file ignored'
+    rm -f "$QGA_CONF_FILE"; set_cmdline /usr/sbin/qemu-ga
+
+    # apt + systemd fixture; state lives in files because detection runs in subshells.
+    S="$Q/state"; mkdir -p "$S"
+    : > "$S/pkg"; echo static > "$S/unit"; : > "$S/log"
+    systemd_available() { return 0; }
+    qga_pkg_manager() { echo apt; }
+    sleep() { :; }
+    dpkg-query() {
+        [ -e "$S/pkg" ] || return 1
+        case "$*" in *Status*) echo 'install ok installed' ;; *) printf '1:7.2+dfsg-7' ;; esac
+    }
+    systemctl() {
+        echo "systemctl $*" >> "$S/log"
+        case "$1" in
+            is-enabled) cat "$S/unit" ;;
+            stop) [ -e "$S/stop-kills" ] && rm -rf "$Q/proc/123"; return 0 ;;
+            mask) echo masked > "$S/unit" ;;
+            unmask) echo static > "$S/unit" ;;
+        esac
+        return 0
+    }
+    apt-get() {
+        echo "apt-get $*" >> "$S/log"
+        case "$*" in
+            "-s purge qemu-guest-agent") echo 'Purg qemu-guest-agent [1:7.2]'; cat "$S/extra" 2>/dev/null ;;
+            *"purge -y qemu-guest-agent") rm -f "$S/pkg"; echo absent > "$S/unit" ;;
+            *"install -y qemu-guest-agent") : > "$S/pkg"; echo static > "$S/unit" ;;
+        esac
+        return 0
+    }
+
+    qga_detect
+    [ "$QGA_EXPOSED" = 'guest-exec guest-file-open guest-set-user-password' ] || qfail "exposed RPCs wrong: $QGA_EXPOSED"
+    OUTPUT=$(qga_status_print 2>&1)
+    [[ "$OUTPUT" = *'以 root 执行命令'* && "$OUTPUT" = *'1:7.2+dfsg-7'* && "$OUTPUT" = *'随通道自动启动'* ]] || qfail "status output: $OUTPUT"
+    OUTPUT=$(qga_audit_line 2>&1) && qfail 'audit did not flag an exposed agent'
+    [[ "$OUTPUT" = *'修改用户密码'* ]] || qfail "audit line: $OUTPUT"
+
+    # Removal stops when apt would take other packages with it.
+    echo 'Remv cloud-guest-utils [1]' > "$S/extra"
+    OUTPUT=$(qga_remove <<< y 2>&1) && qfail 'removal ignored dependent packages'
+    [[ "$OUTPUT" = *cloud-guest-utils* ]] || qfail "blocker not named: $OUTPUT"
+    grep -q 'purge -y' "$S/log" && qfail 'blocked removal still purged'
+    rm -f "$S/extra"
+
+    qga_remove <<< n >/dev/null 2>&1
+    grep -q 'purge -y' "$S/log" && qfail 'declined removal still purged'
+
+    # The service stop leaves the process running: it must be killed.
+    kill() { local P; for P in "$@"; do [ "$P" = -9 ] || rm -rf "$Q/proc/$P"; done; }
+    OUTPUT=$(qga_remove <<< y 2>&1) || qfail "removal failed: $OUTPUT"
+    [[ "$OUTPUT" = *'已卸载并屏蔽'* ]] || qfail "removal summary missing: $OUTPUT"
+    [ ! -e "$S/pkg" ] && [ ! -d "$Q/proc/123" ] || qfail 'package or process left behind'
+    grep -q 'systemctl mask qemu-guest-agent.service' "$S/log" || qfail 'service not masked'
+    grep -qx 'Pin-Priority: -1' "$QGA_APT_PIN_FILE" || qfail 'apt pin not written'
+    OUTPUT=$(qga_remove <<< y 2>&1)
+    [[ "$OUTPUT" = *'无需卸载'* ]] || qfail "masked leftovers reported as installed: $OUTPUT"
+    qga_audit_line >/dev/null 2>&1 || qfail 'audit flagged a removed agent'
+
+    # Restore removes the pin, unmasks, reinstalls; without a channel it only warns.
+    rm -rf "$Q/sys/vport1p1"
+    OUTPUT=$(qga_restore <<< y 2>&1) || qfail "restore failed: $OUTPUT"
+    [ ! -e "$QGA_APT_PIN_FILE" ] && [ -e "$S/pkg" ] || qfail 'restore left pin or skipped install'
+    grep -q 'systemctl unmask qemu-guest-agent.service' "$S/log" || qfail 'restore did not unmask'
+    [[ "$OUTPUT" = *'未配置 QGA 通道'* ]] || qfail "restore without channel: $OUTPUT"
+)
+
 echo "Fault injection tests passed."

@@ -3150,6 +3150,7 @@ security_audit() {
     local FW_CHECK; FW_CHECK=$(fw_detect)
     if [ "$FW_CHECK" != none ] && [ "$(fw_running "$FW_CHECK")" = active ]; then info "防火墙运行中"; else warn "防火墙未运行"; WARNINGS=$((WARNINGS+1)); fi
     if [ "$(f2b_status)" = running ]; then info "Fail2ban 运行中"; else warn "Fail2ban 未运行"; WARNINGS=$((WARNINGS+1)); fi
+    qga_audit_line || WARNINGS=$((WARNINGS+1))
     command -v ss >/dev/null 2>&1 && { echo -e "  ${DIM}公网监听端口：${NC}"; ss -H -lntup 2>/dev/null | awk '$5 ~ /(^|\]):[0-9]+$/ {print "    " $5 "  " $7}' | sort -u | head -20; }
     echo ""; echo -e "  ${BOLD}账户与更新${NC}"
     local UID0; UID0=$(awk -F: '$3==0 {print $1}' /etc/passwd | paste -sd, -)
@@ -3534,12 +3535,12 @@ system_toolbox_menu() {
         menu_pair "9" "统一回滚中心" "10" "监控告警中心" "$CYAN" "$CYAN"
         menu_pair "11" "配置体检中心" "12" "生成诊断包" "$GREEN" "$YELLOW"
         menu_item "13" "修改系统 Hostname" "$CYAN"
-        menu_item "14" "STUN / NAT 检测" "$GREEN"
+        menu_pair "14" "STUN / NAT 检测" "15" "QEMU Guest Agent" "$GREEN" "$YELLOW"
         menu_pair "0" "返回主菜单" "00" "退出脚本" "$RED" "$RED"
         menu_div
         ui_hint "Hostname 是系统名，会影响 root@主机名 提示符；推送显示名仍在监控通知设置中配置"
         echo ""
-        menu_read CH '选择工具 [0-14]: ' || return 0
+        menu_read CH '选择工具 [0-15]: ' || return 0
         case "$CH" in
             1) security_audit ;;
             2) login_security_logs; continue ;;
@@ -3555,6 +3556,7 @@ system_toolbox_menu() {
             12) diagnostic_bundle_create ;;
             13) system_hostname_apply ;;
             14) stun_nat_menu; continue ;;
+            15) qga_menu; continue ;;
             0) return ;;
             *) warn "无效选项"; sleep 1; continue ;;
         esac

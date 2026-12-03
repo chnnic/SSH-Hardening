@@ -1,4 +1,4 @@
-# VPS 开荒脚本 V3.13.11
+# VPS 开荒脚本 V3.13.12
 
 > **银趴火山帮** 出品 · SSH · BBR · DDNS · Caddy · Firewall · NFT 转发
 
@@ -16,7 +16,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ### 离线安装包
 
-适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.11** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
+适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.12** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
 
 **方式一：中国内地 VPS 通过加速链接直接下载**
 
@@ -24,12 +24,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ```bash
 cd /root
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.11/vps-tools-offline-V3.13.11.tar.gz
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.11/vps-tools-offline-V3.13.11.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.11.tar.gz.sha256
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.12/vps-tools-offline-V3.13.12.tar.gz
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.12/vps-tools-offline-V3.13.12.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.12.tar.gz.sha256
 ```
 
-也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.11/vps-tools-offline-V3.13.11.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.11/vps-tools-offline-V3.13.11.tar.gz.sha256)。
+也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.12/vps-tools-offline-V3.13.12.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.12/vps-tools-offline-V3.13.12.tar.gz.sha256)。
 
 > 加速服务由第三方提供，可用性取决于当地网络；若不可用，请使用下方直连下载后上传的方式。SHA256 用于完整性核验；包和校验文件都来自同一镜像时，不能独立证明来源可信，安全要求较高时应从 GitHub 或其他可信渠道另行获取校验值。校验失败时不要继续安装。
 
@@ -38,24 +38,24 @@ sha256sum -c vps-tools-offline-V3.13.11.tar.gz.sha256
 先在一台可以访问 GitHub 的电脑或跳板机下载：
 
 ```bash
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.11/vps-tools-offline-V3.13.11.tar.gz
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.11/vps-tools-offline-V3.13.11.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.11.tar.gz.sha256
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.12/vps-tools-offline-V3.13.12.tar.gz
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.12/vps-tools-offline-V3.13.12.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.12.tar.gz.sha256
 ```
 
 再通过 `scp`、SFTP 或 WinSCP 将两个文件传到 VPS。Linux/macOS 示例：
 
 ```bash
-scp vps-tools-offline-V3.13.11.tar.gz* root@你的VPS地址:/root/
+scp vps-tools-offline-V3.13.12.tar.gz* root@你的VPS地址:/root/
 ```
 
 方式一直接下载或方式二上传完成后，确认两个文件都在 VPS 的 `/root` 目录，登录 VPS 后离线安装：
 
 ```bash
 cd /root
-sha256sum -c vps-tools-offline-V3.13.11.tar.gz.sha256
-tar -xzf vps-tools-offline-V3.13.11.tar.gz
-cd vps-tools-offline-V3.13.11
+sha256sum -c vps-tools-offline-V3.13.12.tar.gz.sha256
+tar -xzf vps-tools-offline-V3.13.12.tar.gz
+cd vps-tools-offline-V3.13.12
 bash install.sh
 v
 ```
@@ -99,6 +99,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 | `--swap-menu` | Swap 管理 |
 | `--system-toolbox-menu` | 安全与诊断 |
 | `--stun-test` | STUN、多端口 UDP 与 NAT 类型检测 |
+| `--qga-menu` | QEMU Guest Agent 检测 / 卸载 |
 | `--hostname-menu` | 修改系统 hostname |
 | `--docker-menu` | Docker 管理 |
 | `--software-menu` | 软件与重装 |
@@ -544,10 +545,11 @@ LXC / OpenVZ 容器自动提示可能不支持。
 
 | 功能 | 说明 |
 |------|------|
-| 系统安全体检 | 检查 SSH 登录策略、配置语法、防火墙、Fail2ban、UID 0 账户、监听端口及待更新软件包 |
+| 系统安全体检 | 检查 SSH 登录策略、配置语法、防火墙、Fail2ban、QEMU Guest Agent、UID 0 账户、监听端口及待更新软件包 |
 | 登录安全日志 | 查看成功/失败登录、当前会话、SSH 日志和 Fail2ban 状态 |
 | 网络诊断 | 地址、路由、DNS、Ping、公网出口和路径 MTU 检测 |
 | STUN / NAT 检测 | 多 STUN 端点与 UDP 443 / 3478 / 19302 探测，输出公网 IPv4 映射、Mapping / Filtering Behavior、传统 NAT 类型及动态结果解释；支持自定义主机与多端口 |
+| QEMU Guest Agent | 识别宿主机通道、软件包、进程与服务，并判断宿主机能否经 QGA 以 root 执行命令（`guest-exec`）、读写文件（`guest-file-*`）或修改密码（`guest-set-user-password`）；可卸载（停止进程、卸载软件包、屏蔽 systemd 服务、apt 系写入 Pin 阻止重装），也可一键恢复。卸载后面板的重置密码、一致性快照、正常关机可能失效；宿主机仍能直接读取磁盘与内存，卸载不等于对服务商保密 |
 | 配置备份恢复 | 统一备份 SSH、防火墙、DNS、sysctl、Caddy、DDNS 和 NFT 配置 |
 | 操作记录 | 将关键操作、来源 IP 和结果写入 `/var/log/vps-tools-audit.log` |
 | 系统资源健康 | CPU、负载、内存、磁盘、inode、连接、进程及失败服务 |
@@ -732,6 +734,7 @@ tests/smoke.sh
 
 | 版本 | 主要变更 |
 |------|---------|
+| **V3.13.12** | 安全与诊断新增「15 QEMU Guest Agent」（CLI `--qga-menu`）：识别宿主机 QGA 通道、软件包、进程和服务，解析进程参数与 `/etc/qemu/qemu-ga.conf` 的 RPC 黑白名单，标出宿主机能否以 root 执行命令、读写文件、修改密码；卸载时先检查不会连带删除其他软件包，停止进程并卸载软件包，屏蔽 systemd 服务防止通道出现时被拉起，apt 系写入 Pin 阻止重装；可一键恢复。系统安全体检同步显示 QGA 状态 |
 | **V3.13.11** | 修复 conntrack 表满丢包：NFT 转发和 iptables 本地转发此前从不调整 conntrack，新内核 1GB 内存默认上限仅约 7680，连接一多就 `table full, dropping packet`。BBR 菜单新增「c conntrack 调优」：按内存调大上限（1GB → 131072，只升不降）、established 超时缩短为 2 小时、time_wait 30 秒（只缩不延长），写入 BBR 配置并记录基线、开机预加载 `nf_conntrack`；NFT / iptables 转发规则生效后（以及进入 NFT 菜单时）自动调用。BBR 落地机、线路落地机和未开内核转发的中转机预设也会调整（此前只有中转机 + 内核转发才调整），默认预设在 conntrack 已加载时同样调整；BBR 与 NFT 菜单显示 conntrack 使用率并在接近满载时警告。升级后进入一次 NFT 菜单或在 BBR 菜单选 `c` 即可生效 |
 | **V3.13.10** | DDNS 菜单新增「8 查看凭据」：默认打码显示已保存的 Cloudflare Token 或华为云 AK/SK，确认后才显示完整值；Cloudflare 可用只读请求检测 Token 是否有效、能否访问主域名；凭据文件权限不是 600 时给出修复命令；未安装但保留历史配置时同样可查看 |
 | **V3.13.9** | 零散问题收尾：SELinux 启用时改 SSH 端口前先用 semanage 放行（缺少时自动安装），OpenWrt + openssh 用 init 脚本重启 sshd；chrony 只有选中时间源才算同步成功，HTTPS 校时偏差在 2 秒内不再改时；时区必须是 zoneinfo 下真实的 TZif 文件，timedatectl 失败时回退并如实报告；Caddy 二进制回退下载改用带版本号的资产并校验 SHA-512；Compose 默认按项目分目录，覆盖已有文件前显示差异并备份；Debian resolvconf 改写 head（原先的 -x 无效），静态 DNS 同步写入 dhclient supersede；EL8 使用 PowerTools，恢复默认源时只启用原本启用的仓库，换源增加预览和审计；Swap 状态改读 /proc/swaps，兼容 BusyBox |
