@@ -28,6 +28,7 @@ export VPS_TOOLS_TEST_MODE=1 VPS_AUDIT_LOG="$TMP/audit.log" DEBIAN_FRONTEND=noni
 # shellcheck source=/dev/null
 source "$ROOT/SSH-Hardening.sh"
 fail() { echo "QGA distro: $*" >&2; exit 1; }
+MISMATCHES=0
 
 case "${EXPECTED_PM:-}" in
     apt) apt-get install -y qemu-guest-agent >/dev/null ;;
@@ -88,8 +89,12 @@ check_case() {
     qga_detect
     [ "$QGA_PIDS" = "$AGENT_PID" ] || fail "$LABEL: process not detected (module: '$QGA_PIDS', real: $AGENT_PID)"
     [ "$QGA_BIN" = "$BIN" ] || fail "$LABEL: binary '$QGA_BIN' differs from $BIN"
-    [ "$QGA_EXPOSED" = "$WANT" ] || fail "$LABEL: module says [$QGA_EXPOSED], agent says [$WANT]"
-    echo "ok   $LABEL: [${WANT:-none}]"
+    if [ "$QGA_EXPOSED" = "$WANT" ]; then
+        echo "ok   $LABEL: [${WANT:-none}]"
+    else
+        echo "FAIL $LABEL: module says [$QGA_EXPOSED], agent says [$WANT]"
+        MISMATCHES=$((MISMATCHES + 1))
+    fi
 }
 run_case() {
     local LABEL="$1"; shift
@@ -119,6 +124,12 @@ for KEY in block-rpcs blacklist allow-rpcs; do
         QGA_CONF="$TMP/qga.conf" run_case "QGA_CONF $KEY with '$SEP'"
     done
 done
+printf '[general]\nblock-rpcs = guest-exec \n' > "$TMP/qga.conf"
+QGA_CONF="$TMP/qga.conf" run_case 'QGA_CONF value with trailing space'
+printf '[other]\nblock-rpcs=guest-exec\n' > "$TMP/qga.conf"
+QGA_CONF="$TMP/qga.conf" run_case 'QGA_CONF key outside [general]'
+printf '  [general]\n  block-rpcs=guest-exec\n' > "$TMP/qga.conf"
+QGA_CONF="$TMP/qga.conf" run_case 'QGA_CONF indented lines'
 printf '[general]\nblock-rpcs=guest-set-user-password\n' > "$TMP/qga.conf"
 case "$HELP" in *--config*) run_case '-c FILE' -c "$TMP/qga.conf" ;; esac
 
@@ -135,6 +146,8 @@ if [ -f /etc/sysconfig/qemu-ga ]; then
     # shellcheck disable=SC2086 # service arguments are split like systemd does
     [ -z "$DISTRO_ARGS" ] || run_case 'distribution service defaults' $DISTRO_ARGS
 fi
+
+[ "$MISMATCHES" = 0 ] || fail "$MISMATCHES RPC verdict(s) differ from the running agent"
 
 # Removal: a running agent, the real package manager, then restore.
 start_agent || fail 'qemu-ga does not restart with default options'
