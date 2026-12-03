@@ -136,7 +136,7 @@ qga_rpc_supported() {
 # -a/--allow-rpcs、-c/--config）、环境变量 QGA_CONF 与配置文件。白名单优先；列表只以逗号
 # 分隔（qemu-ga 不接受分号）。RHEL 系默认用白名单，不含 guest-exec 与 guest-file-*。
 qga_rpc_allowed() {
-    local PID="$1" RPC="$2" ARGS ARG NEXT="" BLOCK="" ALLOW="" CONF="$QGA_CONF_FILE" LINE KEY VALUE
+    local PID="$1" RPC="$2" ARGS ARG NEXT="" BLOCK="" ALLOW="" CONF="$QGA_CONF_FILE" LINE KEY VALUE SECTION=""
     ARGS=$(tr '\0' '\n' 2>/dev/null < "$QGA_PROC_DIR/$PID/cmdline") || return 0
     ARG=$(tr '\0' '\n' 2>/dev/null < "$QGA_PROC_DIR/$PID/environ" | sed -n 's/^QGA_CONF=//p' | head -1) || true
     [ -z "$ARG" ] || CONF="$ARG"
@@ -158,9 +158,21 @@ qga_rpc_allowed() {
         esac
     done <<< "$ARGS"
     if [ -r "$CONF" ]; then
-        while IFS= read -r LINE; do
-            LINE=$(printf '%s' "$LINE" | tr -d ' \t\r')
+        # 与 qemu-ga 的解析保持一致：只读 [general] 段，只去掉键两侧和值开头的空白，
+        # 列表项不再修剪。"a, b" 里的 " b" 代理并不认，这里也不能算作已禁用。
+        while IFS= read -r LINE || [ -n "$LINE" ]; do
+            LINE="${LINE%$'\r'}"
+            LINE="${LINE#"${LINE%%[![:space:]]*}"}"
+            case "$LINE" in
+                '['*']'*) SECTION="${LINE#[}"; SECTION="${SECTION%%]*}"; continue ;;
+                ''|'#'*) continue ;;
+                *=*) ;;
+                *) continue ;;
+            esac
+            [ "$SECTION" = general ] || continue
             KEY="${LINE%%=*}"; VALUE="${LINE#*=}"
+            KEY="${KEY%"${KEY##*[![:space:]]}"}"
+            VALUE="${VALUE#"${VALUE%%[![:space:]]*}"}"
             case "$KEY" in
                 block-rpcs|blacklist) BLOCK="$BLOCK,$VALUE" ;;
                 allow-rpcs) ALLOW="$ALLOW,$VALUE" ;;

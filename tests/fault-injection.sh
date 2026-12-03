@@ -1606,8 +1606,16 @@ self_reconcile_tc_after_update >/dev/null \
     qga_rpc_allowed 123 guest-exec && qfail 'allow list did not block guest-exec'
     qga_rpc_allowed 123 guest-shutdown || qfail 'allow list blocked an allowed RPC'
     set_cmdline /usr/sbin/qemu-ga
-    printf '[general]\nblock-rpcs = guest-exec, guest-set-user-password\n' > "$QGA_CONF_FILE"
+    printf '# note\n[general]\r\n  block-rpcs = guest-exec,guest-set-user-password\r\n' > "$QGA_CONF_FILE"
     qga_rpc_allowed 123 guest-set-user-password && qfail 'config block-rpcs ignored'
+    # The agent matches list items exactly: " b" in "a, b" blocks nothing, and keys outside
+    # [general] are ignored. Neither may be reported as disabled.
+    printf '[general]\nblock-rpcs = guest-exec, guest-set-user-password' > "$QGA_CONF_FILE"
+    qga_rpc_allowed 123 guest-exec && qfail 'first list item not blocked'
+    qga_rpc_allowed 123 guest-set-user-password || qfail 'space-prefixed list item treated as blocked'
+    printf '[other]\nblock-rpcs=guest-exec\n' > "$QGA_CONF_FILE"
+    qga_rpc_allowed 123 guest-exec || qfail 'key outside [general] treated as blocking'
+    printf '[general]\nblock-rpcs = guest-exec,guest-set-user-password\n' > "$QGA_CONF_FILE"
     # qemu-ga only splits on commas: a ";" list blocks nothing and must not read as safe.
     printf '[general]\nblock-rpcs = guest-exec;guest-set-user-password\n' > "$Q/semicolon.conf"
     set_cmdline /usr/sbin/qemu-ga -c "$Q/semicolon.conf"
