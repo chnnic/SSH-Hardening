@@ -1835,11 +1835,15 @@ self_reconcile_tc_after_update >/dev/null \
         esac
         return 0
     }
+    # Real apt tools flush line by line and keep writing after the line a caller wants: a reader
+    # that stops early kills them with SIGPIPE, which pipefail turns into "package not found".
+    # The padding makes these stubs behave the same way.
+    awk 'BEGIN { for (i = 0; i < 40000; i++) print "     500 filler" }' > "$K/pad"
     apt-cache() {
         case "$1" in
-            policy) [ ! -f "$K/policy-$2" ] || cat "$K/policy-$2" ;;
-            show) echo 'Installed-Size: 102400' ;;
-            madison) [ ! -f "$K/madison" ] || cat "$K/madison" ;;
+            policy) [ ! -f "$K/policy-$2" ] || cat "$K/policy-$2" "$K/pad" || return $? ;;
+            show) echo 'Installed-Size: 102400'; cat "$K/pad" || return $? ;;
+            madison) [ ! -f "$K/madison" ] || cat "$K/madison" "$K/pad" || return $? ;;
         esac
         return 0
     }
@@ -1999,6 +2003,13 @@ self_reconcile_tc_after_update >/dev/null \
     [[ "$OUTPUT" = *'没有装上'* && "$OUTPUT" != *'没有安装完整'* ]] || kfail "failed download message: $OUTPUT"
     ! grep -q ' purge ' "$K/log" || kfail 'failed download offered a removal'
     [ ! -e "$K/state" ] || kfail 'failed download recorded as pending'
+
+    # A rebuild under the same kernel release cannot be told apart by uname -r: no pending state.
+    printf '%s\n' "Inst linux-image-$KT_RUN [6.1.119-1] (6.1.119-2 Debian-Security:12/stable-security [amd64])" > "$K/sim"
+    : > "$K/log"; rm -f "$K/state"
+    OUTPUT=$(kernel_update <<< $'y\n' 2>&1) || kfail "in-place upgrade failed: $OUTPUT"
+    [[ "$OUTPUT" = *'原地升级'* ]] || kfail "in-place upgrade not explained: $OUTPUT"
+    [ ! -e "$K/state" ] || kfail 'in-place upgrade recorded a release that is already running'
 
     # Debian backports: add the source from the mirror in use, and take it back when nothing was installed.
     printf 'Release: bookworm\nRepo-URI: http://mirror.example/debian/\n\nRelease: bookworm-security\nRepo-URI: http://mirror.example/debian-security/\n' > "$K/indextargets"
