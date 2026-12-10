@@ -37,7 +37,7 @@ kernel_pkg_manager() {
 kernel_is_container() { reinstall_is_container; }
 
 kernel_os_field() {
-    sed -n "s/^$1=//p" "$KERNEL_OS_RELEASE" 2>/dev/null | head -1 | tr -d "\"'"
+    sed -n "s/^$1=//p" "$KERNEL_OS_RELEASE" 2>/dev/null | sed -n '1p' | tr -d "\"'"
 }
 
 # 内核系列 = 版本号里第一个不以数字开头的段及其后面的部分：
@@ -208,8 +208,10 @@ kernel_low_memory_warn() {
 
 # ── 已安装的内核 ──────────────────────────────────────────
 
+# 本模块里读外部命令输出的管道一律把输入读完（不用 grep -q / head / awk exit）：
+# 提前退出会让上游命令收到 SIGPIPE，在 pipefail 下被当成失败。
 kernel_apt_pkg_installed() {
-    dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null | grep -q '^install ok installed$'
+    [ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" = "install ok installed" ]
 }
 
 # 每行：内核版本 包名 包版本；按版本从旧到新。
@@ -243,7 +245,7 @@ kernel_rpm_core() {
     RUN=$(kernel_running_release)
     for F in "$KERNEL_BOOT_DIR/vmlinuz-$RUN" "$KERNEL_MODULES_DIR/$RUN/vmlinuz"; do
         [ -e "$F" ] || continue
-        NAME=$(rpm -qf --qf '%{NAME}\n' "$F" 2>/dev/null | head -1)
+        NAME=$(rpm -qf --qf '%{NAME}\n' "$F" 2>/dev/null | sed -n '1p')
         case "$NAME" in kernel|kernel-*) break ;; *) NAME="" ;; esac
     done
     if [ -z "$NAME" ]; then
@@ -283,7 +285,7 @@ kernel_apk_pkg() {
 }
 
 kernel_apk_pkg_version() {
-    apk info -v 2>/dev/null | sed -n "s/^$1-\([0-9].*\)\$/\1/p" | head -1
+    apk info -v 2>/dev/null | sed -n "s/^$1-\([0-9].*\)\$/\1/p" | sed -n '1p'
 }
 
 # Alpine 包版本 6.6.58-r0 对应的内核版本是 6.6.58-0-virt。
@@ -348,7 +350,7 @@ kernel_state_write() {
 }
 
 kernel_state_get() {
-    sed -n "s/^$1=//p" "$KERNEL_STATE_FILE" 2>/dev/null | head -1
+    sed -n "s/^$1=//p" "$KERNEL_STATE_FILE" 2>/dev/null | sed -n '1p'
 }
 
 # 上次安装的结果只报告一次：进了新内核，或者重启后仍是旧内核。
@@ -408,11 +410,17 @@ kernel_finish_install() {
     local NEWREL="$1" WARNS="${2:-}" RUN LINE
     RUN=$(kernel_running_release)
     echo ""
-    info "新内核已安装：${NEWREL}（当前仍在运行 ${RUN}，重启后生效）"
+    if [ "$NEWREL" = "$RUN" ]; then
+        # 同一个版本号的软件包重新构建：uname -r 不变，重启前后无法靠版本号区分，不记录待核对状态。
+        info "当前内核 ${RUN} 已原地升级（版本号不变），重启后运行新的构建"
+        rm -f "$KERNEL_STATE_FILE"
+    else
+        info "新内核已安装：${NEWREL}（当前仍在运行 ${RUN}，重启后生效）"
+        kernel_state_write "$NEWREL" "$RUN" || warn "无法记录本次更新状态"
+    fi
     while IFS= read -r LINE; do
         [ -z "$LINE" ] || warn "${LINE#W:}"
     done <<< "$WARNS"
-    kernel_state_write "$NEWREL" "$RUN" || warn "无法记录本次更新状态"
     audit_action "安装内核 ${NEWREL}" SUCCESS
     kernel_reboot_prompt
 }
@@ -450,13 +458,13 @@ kernel_apt_refresh() {
 }
 
 kernel_apt_candidate() {
-    LC_ALL=C apt-cache policy "$1" 2>/dev/null | awk '$1 == "Candidate:" && $2 != "(none)" {print $2; found = 1; exit} END {exit !found}'
+    LC_ALL=C apt-cache policy "$1" 2>/dev/null | awk '$1 == "Candidate:" && $2 != "(none)" && !found {print $2; found = 1} END {exit !found}'
 }
 
 # 元包依赖的带版本号的内核包名。
 kernel_apt_meta_kernel() {
     dpkg-query -W -f='${Pre-Depends}, ${Depends}\n' "$1" 2>/dev/null \
-        | grep -oE 'linux-image-(unsigned-)?[0-9][^ ,()|]*' | head -1
+        | grep -oE 'linux-image-(unsigned-)?[0-9][^ ,()|]*' | sed -n '1p'
 }
 
 # 已安装的内核元包（不带版本号的 linux-image-*）。
@@ -545,7 +553,7 @@ kernel_apt_plan_sizes() {
         | awk '{s += $3} END {printf "%d\n", s / 1024}')
     while read -r PKG OLD NEW; do
         [ -n "$PKG" ] || continue
-        SIZE=$(apt-cache show "${PKG}=${NEW}" 2>/dev/null | awk '/^Installed-Size:/ {print $2; exit}')
+        SIZE=$(apt-cache show "${PKG}=${NEW}" 2>/dev/null | awk '/^Installed-Size:/ && !seen {print $2; seen = 1}')
         case "$SIZE" in ''|*[!0-9]*) SIZE=0 ;; esac
         INST=$((INST + SIZE))
     done <<< "$KERNEL_PLAN"
@@ -558,7 +566,7 @@ kernel_apt_remove_broken() {
     RUN=$(kernel_running_release)
     kernel_apt_pkg_installed "$PKG" || dpkg-query -W "$PKG" >/dev/null 2>&1 || return 0
     read -rp "$(ui_prompt "是否现在移除没装完整的 ${PKG}，让系统继续用当前内核引导？(y/N): ")" ANSWER || return 1
-    echo "$ANSWER" | grep -qiE '^y(es)?$' || { warn "已保留。修复前请不要重启"; return 1; }
+    grep -qiE '^y(es)?$' <<< "$ANSWER" || { warn "已保留。修复前请不要重启"; return 1; }
     if ! OUT=$(LC_ALL=C apt-get -s purge "$PKG" 2>&1); then
         error "apt 无法计算移除方案，请手动处理：apt-get purge ${PKG}"
         return 1
@@ -616,7 +624,9 @@ kernel_apt_install() {
     COUNT=$(printf '%s\n' "$KERNEL_PLAN" | grep -c .)
     OTHERS=$(printf '%s\n' "$KERNEL_PLAN" | awk -v p="$NEWPKG" '$1 != p {print $1}' | paste -sd' ' -)
     PLAN+=("当前运行：${RUN}")
-    if [ -n "$NEWPKG" ]; then
+    if [ -n "$NEWPKG" ] && [ "$NEWREL" = "$RUN" ]; then
+        PLAN+=("原地升级当前内核：${NEWPKG}（${NEWVER}），内核版本号不变")
+    elif [ -n "$NEWPKG" ]; then
         PLAN+=("安装内核：${NEWPKG}（${NEWVER}）")
     else
         PLAN+=("没有新的内核版本，只更新内核元包")
@@ -624,7 +634,9 @@ kernel_apt_install() {
     [ -z "$OTHERS" ] || PLAN+=("同时安装 / 升级：${OTHERS}")
     [ -z "$TARGET" ] || PLAN+=("来源：${TARGET}")
     PLAN+=("共 ${COUNT} 个软件包，下载约 $((${DL:-0} / 1024)) MB，安装后占用约 $((${INST:-0} / 1024)) MB")
-    if [ -n "$NEWPKG" ]; then
+    if [ -n "$NEWPKG" ] && [ "$NEWREL" = "$RUN" ]; then
+        PLAN+=("当前内核的文件会被替换；重启后生效")
+    elif [ -n "$NEWPKG" ]; then
         PLAN+=("当前内核保留，新内核起不来时可在引导菜单里改回")
         PLAN+=("新内核在重启后生效")
     fi
@@ -713,7 +725,7 @@ kernel_apt_release_enabled() {
 
 kernel_apt_mirror() {
     local URI
-    URI=$(kernel_apt_index_releases | awk -v r="$1" '$1 == r && $2 !~ /security/ {print $2; exit}')
+    URI=$(kernel_apt_index_releases | awk -v r="$1" '$1 == r && $2 !~ /security/ && !seen {print $2; seen = 1}')
     URI=${URI%/}
     echo "${URI:-http://deb.debian.org/debian}"
 }
@@ -752,7 +764,7 @@ kernel_newer_debian() {
         [ "$ADDED" = 0 ] || kernel_backports_source_remove
         return 1
     fi
-    if ! LC_ALL=C apt-cache madison "$META" 2>/dev/null | grep -qF "$TARGET"; then
+    if ! LC_ALL=C apt-cache madison "$META" 2>/dev/null | grep -F -e "$TARGET" >/dev/null; then
         error "${TARGET} 里没有 ${META}"
         [ "$ADDED" = 0 ] || kernel_backports_source_remove
         return 1
@@ -818,7 +830,7 @@ kernel_cleanup_apt() {
     while read -r REL _; do
         [ -n "$REL" ] || continue
         [ "$REL" != "$RUN" ] && [ "$REL" != "$NEWEST" ] || continue
-        if printf '%s\n' "$HELD" | grep -qFx -e "$REL"; then
+        if grep -qFx -e "$REL" <<< "$HELD"; then
             HELD_RELS+=("$REL")
             continue
         fi
@@ -841,7 +853,7 @@ kernel_cleanup_apt() {
     fi
     while IFS= read -r P; do
         [ -n "$P" ] || continue
-        printf '%s\n' "${PKGS[@]}" | grep -qFx -e "$P" || EXTRA="${EXTRA} ${P}"
+        grep -qFx -e "$P" <<< "$(printf '%s\n' "${PKGS[@]}")" || EXTRA="${EXTRA} ${P}"
     done < <(printf '%s\n' "$OUT" | awk '$1 == "Remv" || $1 == "Purg" {print $2}' | sort -u)
     if [ -n "$EXTRA" ]; then
         error "清理会连带删除其他软件包，已停止：${EXTRA# }"
@@ -894,7 +906,7 @@ kernel_update_rpm() {
             return 1 ;;
     esac
     read -r ARCH NEWVR <<< "$(printf '%s\n' "$OUT" | awk -v p="$CORE" 'index($1, p ".") == 1 {
-        arch = $1; sub(/^.*\./, "", arch); print arch, $2; exit }')"
+        if (!seen) { arch = $1; sub(/^.*\./, "", arch); print arch, $2; seen = 1 } }')"
     NEWVR=${NEWVR#*:}
     [ -n "$NEWVR" ] && [ -n "$ARCH" ] || { error "无法解析可用的内核版本"; return 1; }
     NEWREL="${NEWVR}.${ARCH}"
@@ -1003,7 +1015,7 @@ kernel_update_apk() {
     apk update >/dev/null || { error "软件包索引刷新失败，已停止"; return 1; }
     OLDVER=$(kernel_apk_pkg_version "$PKG")
     SIM=$(LC_ALL=C apk add --simulate --upgrade "$PKG" 2>&1) || { error "apk 无法计算升级方案："; printf '%s\n' "$SIM" | sed -n '1,6p'; return 1; }
-    NEWVER=$(printf '%s\n' "$SIM" | sed -n "s/.*Upgrading ${PKG} (\([^ ]*\) -> \([^)]*\)).*/\2/p" | head -1)
+    NEWVER=$(printf '%s\n' "$SIM" | sed -n "s/.*Upgrading ${PKG} (\([^ ]*\) -> \([^)]*\)).*/\2/p" | sed -n '1p')
     if [ -z "$NEWVER" ]; then
         info "内核 ${PKG} ${OLDVER} 已是最新"
         kernel_pending_notice

@@ -80,7 +80,8 @@ test_apt() {
             ;;
         ubuntu)
             META=linux-image-virtual
-            apt-get install -y --no-install-recommends "$META" >/dev/null
+            # A container has no initramfs generator; the kernel package only recommends one.
+            apt-get install -y --no-install-recommends initramfs-tools "$META" >/dev/null
             ;;
         *) fail "unexpected apt distribution $ID" ;;
     esac
@@ -121,7 +122,8 @@ test_apt() {
         [ "$(kernel_state_get expected)" = "$REL_B" ] || fail "state records $(kernel_state_get expected), installed $REL_B"
         [ "$PRISTINE" = 0 ] || [ "$(kernel_pending_release)" = "$REL_B" ] || fail 'new series kernel not pending'
         if [ "$ID" = debian ]; then
-            [[ "$REL_B" = *bpo* ]] || fail "$REL_B is not a backports kernel"
+            # Backports kernels are named like stable ones (6.12.95+deb12-cloud-amd64); the package version tells.
+            [[ "$(dpkg-query -W -f='${Version}' "linux-image-$REL_B")" = *'~bpo'* ]] || fail "$REL_B is not a backports kernel"
             kernel_apt_release_enabled "${CODENAME}-backports" || fail 'backports source not enabled after the switch'
         fi
     elif [ "$ID" = debian ]; then
@@ -130,9 +132,14 @@ test_apt() {
         [ ! -e "$KERNEL_BACKPORTS_LIST" ] || fail 'backports source left behind although nothing was installed'
         note "no backports kernel for $CODENAME"
     else
-        expect_ok 'HWE switch failed'
         [ "$(kernel_os_field VERSION_ID)" != 24.04 ] || fail 'Ubuntu 24.04 HWE kernel was not installed'
-        note 'HWE kernel equals the release kernel'
+        # A new LTS has no separate HWE kernel yet: either the metapackage is missing or it is the same kernel.
+        if [[ "$OUTPUT" = *'软件源里没有'* ]]; then
+            note 'no HWE metapackage for this release yet'
+        else
+            expect_ok 'HWE switch failed'
+            note 'HWE kernel equals the release kernel'
+        fi
     fi
 
     note 'cleanup never touches the running or the newest kernel'
