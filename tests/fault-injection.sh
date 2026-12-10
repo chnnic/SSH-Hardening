@@ -1757,4 +1757,371 @@ self_reconcile_tc_after_update >/dev/null \
     rm -f "$QGA_APT_PIN_FILE"
 )
 
+# Kernel update: series detection, boot verification, space guard, install, cleanup, newer series.
+(
+    K="$TMP/kernel"
+    mkdir -p "$K/boot/grub" "$K/modules" "$K/apt"
+    : > "$K/db"; : > "$K/log"
+    kfail() { echo "Kernel: $*" >&2; exit 1; }
+    KERNEL_BOOT_DIR="$K/boot"; KERNEL_MODULES_DIR="$K/modules"; KERNEL_STATE_FILE="$K/state"
+    KERNEL_BACKPORTS_LIST="$K/apt/vps-tools-backports.list"; KERNEL_OS_RELEASE="$K/os-release"
+    KERNEL_GRUB_DEFAULT_FILE="$K/default-grub"; KERNEL_BOOT_ID_FILE="$K/boot_id"; KERNEL_MEMINFO="$K/meminfo"
+    KT_RUN=6.1.0-28-cloud-amd64; KT_PM=apt; KT_CONTAINER=0; KT_AVAIL=4000000
+    echo boot-1 > "$K/boot_id"
+    printf 'MemAvailable: 900000 kB\nSwapFree: 0 kB\n' > "$K/meminfo"
+    printf 'ID=debian\nVERSION_ID="12"\nVERSION_CODENAME=bookworm\n' > "$K/os-release"
+    kernel_running_release() { echo "$KT_RUN"; }
+    kernel_pkg_manager() { echo "$KT_PM"; }
+    kernel_is_container() { [ "$KT_CONTAINER" = 1 ]; }
+    kernel_fs_avail_kb() { echo "$KT_AVAIL"; }
+    kernel_fs_id() { echo '/dev/vda1|/'; }
+    safety_resolve_pending() { return 0; }
+    reinstall_request_reboot() { echo reboot >> "$K/log"; }
+    sleep() { :; }
+    sync() { :; }
+    install_effect() { :; }
+
+    # A tiny package database: name, version, depends.
+    db_add() { printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" >> "$K/db"; }
+    db_del() { awk -F'\t' -v n="$1" '$1 != n' "$K/db" > "$K/db.new"; mv "$K/db.new" "$K/db"; }
+    dpkg-query() {
+        local FORMAT='${Package}\n' ARG NAME VER DEP FOUND=1 LINE PAT
+        local PATTERNS=()
+        for ARG in "$@"; do
+            case "$ARG" in -W) ;; -f=*) FORMAT=${ARG#-f=} ;; *) PATTERNS+=("$ARG") ;; esac
+        done
+        while IFS=$'\t' read -r NAME VER DEP; do
+            for PAT in "${PATTERNS[@]}"; do
+                # shellcheck disable=SC2053 # the argument is a glob, as in dpkg-query
+                [[ "$NAME" == $PAT ]] || continue
+                LINE=${FORMAT//'${Status}'/install ok installed}
+                LINE=${LINE//'${Package}'/$NAME}; LINE=${LINE//'${Version}'/$VER}
+                LINE=${LINE//'${Pre-Depends}'/}; LINE=${LINE//'${Depends}'/$DEP}
+                # shellcheck disable=SC2059 # the format carries \t and \n escapes
+                printf "$LINE"
+                FOUND=0; break
+            done
+        done < "$K/db"
+        return "$FOUND"
+    }
+    dpkg() {
+        local FIRST
+        [ "$1" = --compare-versions ] && [ "$2" != "$4" ] || return 1
+        FIRST=$(printf '%s\n%s\n' "$2" "$4" | sort -V | head -1)
+        case "$3" in lt) [ "$FIRST" = "$2" ] ;; gt) [ "$FIRST" = "$4" ] ;; *) return 1 ;; esac
+    }
+    apt-get() {
+        local ARGS=" $* " P SEEN=0
+        echo "apt-get $*" >> "$K/log"
+        case "$ARGS" in
+            *" indextargets "*) cat "$K/indextargets" 2>/dev/null; return 0 ;;
+            *" update "*) return "${APT_UPDATE_RC:-0}" ;;
+            *" --print-uris "*) echo "'http://mirror/a.deb' a.deb 52428800 SHA256:0"; return 0 ;;
+            *" -s purge "*)
+                for P in "$@"; do
+                    [ "$SEEN" = 0 ] || echo "Purg $P [1]"
+                    [ "$P" != purge ] || SEEN=1
+                done
+                [ ! -f "$K/purge-extra" ] || cat "$K/purge-extra"
+                return 0 ;;
+            *" -s "*) [ -f "$K/sim" ] || { echo 'E: Unable to locate package'; return 100; }; cat "$K/sim"; return 0 ;;
+            *" purge "*)
+                for P in "$@"; do
+                    [ "$SEEN" = 0 ] || db_del "$P"
+                    [ "$P" != purge ] || SEEN=1
+                done
+                return 0 ;;
+            *" install "*) install_effect; return "${APT_INSTALL_RC:-0}" ;;
+        esac
+        return 0
+    }
+    apt-cache() {
+        case "$1" in
+            policy) [ ! -f "$K/policy-$2" ] || cat "$K/policy-$2" ;;
+            show) echo 'Installed-Size: 102400' ;;
+            madison) [ ! -f "$K/madison" ] || cat "$K/madison" ;;
+        esac
+        return 0
+    }
+    mk_kernel() {
+        echo kernel > "$K/boot/vmlinuz-$1"
+        [ "${2:-}" = noinitrd ] || echo initrd > "$K/boot/initrd.img-$1"
+        mkdir -p "$K/modules/$1"
+        echo "linux /vmlinuz-$1 root=/dev/vda1" >> "$K/boot/grub/grub.cfg"
+    }
+
+    [ "$(kernel_flavour 6.1.0-28-cloud-amd64)" = cloud-amd64 ] || kfail 'Debian cloud series'
+    [ "$(kernel_flavour 6.12.38+deb13-amd64)" = amd64 ] || kfail 'Debian 13 series'
+    [ "$(kernel_flavour 6.12.9+bpo-cloud-amd64)" = cloud-amd64 ] || kfail 'backports series'
+    [ "$(kernel_flavour 6.8.0-45-generic)" = generic ] || kfail 'Ubuntu series'
+    kernel_flavour 5.14.0-427.13.1.el9_4.x86_64 >/dev/null && kfail 'RHEL release has no series suffix'
+
+    # A container shares the host kernel; OpenWrt ships the kernel inside the firmware.
+    KT_CONTAINER=1
+    OUTPUT=$(kernel_update 2>&1) && kfail 'container was not refused'
+    [[ "$OUTPUT" = *'共用内核'* ]] || kfail "container message: $OUTPUT"
+    ! grep -q apt-get "$K/log" || kfail 'container run touched the package manager'
+    kernel_audit_line >/dev/null 2>&1 || kfail 'audit must stay silent in a container'
+    KT_CONTAINER=0; KT_PM=opkg
+    OUTPUT=$(kernel_update 2>&1) && kfail 'OpenWrt was not refused'
+    [[ "$OUTPUT" = *sysupgrade* ]] || kfail "OpenWrt message: $OUTPUT"
+    KT_PM=apt
+
+    # The tracked metapackage is the installed one whose dependency has the running series.
+    mk_kernel "$KT_RUN"
+    db_add "linux-image-$KT_RUN" 6.1.119-1
+    OUTPUT=$(kernel_apt_tracked_meta) && kfail 'missing metapackage reported as installed'
+    [ "$OUTPUT" = linux-image-cloud-amd64 ] || kfail "derived metapackage: $OUTPUT"
+    db_add linux-image-cloud-amd64 6.1.119-1 "linux-image-$KT_RUN (= 6.1.119-1)"
+    db_add linux-image-amd64-dbg 6.1.119-1 "linux-image-$KT_RUN-dbg (= 6.1.119-1)"
+    [ "$(kernel_apt_tracked_meta)" = linux-image-cloud-amd64 ] || kfail 'installed metapackage not found'
+    cp "$K/db" "$K/db.debian"
+    (
+        : > "$K/db"; KT_RUN=6.8.0-45-generic
+        db_add linux-image-6.8.0-45-generic 6.8.0-45.45
+        db_add linux-image-virtual 6.8.0-45.45 'linux-image-6.8.0-45-generic, linux-modules-6.8.0-45-generic'
+        [ "$(kernel_apt_tracked_meta)" = linux-image-virtual ] || kfail 'Ubuntu virtual metapackage not matched by dependency'
+        db_add linux-image-virtual-hwe-24.04 6.11.0-17.17 'linux-image-6.11.0-17-generic'
+        [ "$(kernel_apt_tracked_meta)" = linux-image-virtual-hwe-24.04 ] || kfail 'newer metapackage of the same series not preferred'
+        KT_RUN=5.14.0-427.13.1.el9_4.x86_64
+        kernel_apt_tracked_meta >/dev/null && kfail 'unknown series must not yield a metapackage'
+        true
+    ) || exit 1
+    mv "$K/db.debian" "$K/db"
+
+    # Boot verification of a freshly installed kernel.
+    KT_NEW=6.1.0-31-cloud-amd64
+    mk_kernel "$KT_NEW"
+    [ -z "$(kernel_boot_check "$KT_NEW" | grep '^E:' || true)" ] || kfail "complete kernel flagged: $(kernel_boot_check "$KT_NEW")"
+    rm "$K/boot/initrd.img-$KT_NEW"
+    kernel_boot_check "$KT_NEW" | grep -q '^E:.*initramfs' || kfail 'missing initramfs not flagged'
+    echo initrd > "$K/boot/initrd.img-$KT_NEW"; rmdir "$K/modules/$KT_NEW"
+    kernel_boot_check "$KT_NEW" | grep -q '^E:.*模块目录' || kfail 'missing modules not flagged'
+    mkdir "$K/modules/$KT_NEW"; : > "$K/boot/vmlinuz-$KT_NEW"
+    kernel_boot_check "$KT_NEW" | grep -q '^E:.*内核文件' || kfail 'empty kernel image not flagged'
+    echo kernel > "$K/boot/vmlinuz-$KT_NEW"
+    grep -v "$KT_NEW" "$K/boot/grub/grub.cfg" > "$K/grub.old"; cp "$K/grub.old" "$K/boot/grub/grub.cfg"
+    kernel_boot_check "$KT_NEW" | grep -q '^E:.*启动项' || kfail 'kernel missing from grub.cfg not flagged'
+    mv "$K/boot/grub/grub.cfg" "$K/grub.keep"
+    kernel_boot_check "$KT_NEW" | grep -q '^W:.*引导配置' || kfail 'unknown boot loader must be a warning'
+    kernel_boot_check "$KT_NEW" | grep -q '^E:' && kfail 'unknown boot loader must not be fatal'
+    mv "$K/grub.keep" "$K/boot/grub/grub.cfg"; echo "linux /vmlinuz-$KT_NEW" >> "$K/boot/grub/grub.cfg"
+    if ! command -v grubby >/dev/null 2>&1; then
+        echo 'GRUB_DEFAULT=0' > "$K/default-grub"; mkdir -p "$K/default-grub.d"
+        echo 'GRUB_DEFAULT="saved"' > "$K/default-grub.d/50-cloud.cfg"
+        kernel_boot_check "$KT_NEW" | grep -q '^W:GRUB_DEFAULT=saved' || kfail 'non-zero GRUB_DEFAULT not reported'
+        rm -rf "$K/default-grub" "$K/default-grub.d"
+    fi
+    rm -rf "$K/boot/vmlinuz-$KT_NEW" "$K/boot/initrd.img-$KT_NEW" "$K/modules/$KT_NEW"
+    cp "$K/grub.old" "$K/boot/grub/grub.cfg"
+
+    # Update: preview, install, verify, record, and reboot only on the exact word.
+    printf '%s\n' "Inst linux-image-$KT_NEW (6.1.128-1 Debian-Security:12/stable-security [amd64])" \
+        'Inst linux-image-cloud-amd64 [6.1.119-1] (6.1.128-1 Debian-Security:12/stable-security [amd64])' \
+        "Conf linux-image-$KT_NEW (6.1.128-1 Debian-Security:12/stable-security [amd64])" > "$K/sim"
+    install_effect() {
+        mk_kernel "$KT_NEW"; db_add "linux-image-$KT_NEW" 6.1.128-1
+        db_del linux-image-cloud-amd64; db_add linux-image-cloud-amd64 6.1.128-1 "linux-image-$KT_NEW (= 6.1.128-1)"
+    }
+    : > "$K/log"
+    OUTPUT=$(kernel_update <<< n 2>&1) || kfail "declined update returned failure: $OUTPUT"
+    ! grep -q -- '-y .* install ' "$K/log" || kfail 'declined update still installed'
+    [[ "$OUTPUT" = *"linux-image-$KT_NEW（6.1.128-1）"* && "$OUTPUT" = *'下载约 50 MB'* ]] || kfail "preview lacks kernel or size: $OUTPUT"
+
+    KT_AVAIL=150000
+    OUTPUT=$(kernel_update <<< y 2>&1) && kfail 'update allowed without disk space'
+    [[ "$OUTPUT" = *'磁盘空间不足'* ]] || kfail "space message: $OUTPUT"
+    ! grep -q -- '-y .* install ' "$K/log" || kfail 'install ran without disk space'
+    KT_AVAIL=4000000
+
+    echo 'Remv important-package [1.0]' >> "$K/sim"
+    OUTPUT=$(kernel_update <<< y 2>&1) && kfail 'update allowed although apt would remove packages'
+    [[ "$OUTPUT" = *important-package* ]] || kfail "removal blocker message: $OUTPUT"
+    grep -v '^Remv' "$K/sim" > "$K/sim.new"; mv "$K/sim.new" "$K/sim"
+
+    OUTPUT=$(kernel_update <<< $'y\nreboot' 2>&1) || kfail "update failed: $OUTPUT"
+    grep -q -- '-y .* install linux-image-cloud-amd64$' "$K/log" || kfail 'metapackage not installed'
+    [ "$(kernel_state_get expected)" = "$KT_NEW" ] && [ "$(kernel_state_get previous)" = "$KT_RUN" ] || kfail 'update state not recorded'
+    ! grep -q '^reboot$' "$K/log" || kfail 'rebooted without the exact word REBOOT'
+    [ "$(kernel_pending_release)" = "$KT_NEW" ] || kfail 'installed kernel not reported as pending'
+    kernel_audit_line >/dev/null 2>&1 && kfail 'audit ignored a kernel waiting for reboot'
+    OUTPUT=$(kernel_state_report 2>&1); [[ "$OUTPUT" = *'等待重启'* ]] && [ -f "$K/state" ] || kfail "pending state: $OUTPUT"
+    OUTPUT=$(kernel_reboot_prompt <<< REBOOT 2>&1) || kfail "reboot prompt failed: $OUTPUT"
+    grep -q '^reboot$' "$K/log" || kfail 'REBOOT did not request a reboot'
+
+    # After the reboot: report once whether the new kernel is running.
+    echo boot-2 > "$K/boot_id"
+    OUTPUT=$(kernel_state_report 2>&1); [[ "$OUTPUT" = *'没有进入新内核'* ]] || kfail "failed switch not reported: $OUTPUT"
+    [ ! -e "$K/state" ] || kfail 'failed-switch report must not repeat'
+    kernel_state_write "$KT_NEW" "$KT_RUN" || kfail 'state write'
+    OUTPUT=$(KT_RUN=$KT_NEW; kernel_state_report 2>&1); [[ "$OUTPUT" = *'已启动到新内核'* ]] || kfail "successful switch not reported: $OUTPUT"
+    [ ! -e "$K/state" ] || kfail 'success report must not repeat'
+
+    # Nothing to install: say so, and remind about the kernel still waiting for a reboot.
+    printf '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n' > "$K/sim"
+    OUTPUT=$(kernel_update <<< '' 2>&1) || kfail "up-to-date run failed: $OUTPUT"
+    [[ "$OUTPUT" = *'已是最新'* && "$OUTPUT" = *'需要重启'* ]] || kfail "up-to-date message: $OUTPUT"
+
+    # Cleanup keeps the running and the newest kernel and never widens the removal.
+    KT_OLD=6.1.0-25-cloud-amd64
+    mk_kernel "$KT_OLD"; db_add "linux-image-$KT_OLD" 6.1.106-3; db_add "linux-headers-$KT_OLD" 6.1.106-3
+    [ "$(kernel_newest_installed)" = "$KT_NEW" ] || kfail "version order: $(kernel_installed_list)"
+    echo 'Remv dkms-module [1.0]' > "$K/purge-extra"
+    OUTPUT=$(kernel_cleanup <<< y 2>&1) && kfail "cleanup allowed although apt would remove more: $OUTPUT"
+    [[ "$OUTPUT" = *dkms-module* ]] || kfail "cleanup blocker message: $OUTPUT"
+    rm "$K/purge-extra"
+    OUTPUT=$(kernel_cleanup <<< y 2>&1) || kfail "cleanup failed: $OUTPUT"
+    ! grep -q "linux-image-$KT_OLD\|linux-headers-$KT_OLD" "$K/db" || kfail 'old kernel packages left installed'
+    grep -q "linux-image-$KT_RUN" "$K/db" && grep -q "linux-image-$KT_NEW" "$K/db" || kfail 'cleanup removed the running or newest kernel'
+    OUTPUT=$(kernel_cleanup <<< y 2>&1) || kfail "second cleanup failed: $OUTPUT"
+    [[ "$OUTPUT" = *'没有可清理'* ]] || kfail "nothing-to-clean message: $OUTPUT"
+    OUTPUT=$(KT_RUN=6.9.9-custom; kernel_cleanup <<< y 2>&1) && kfail 'cleanup ran although the running kernel is not a package'
+    [[ "$OUTPUT" = *'无法判断'* ]] || kfail "unknown running kernel message: $OUTPUT"
+
+    # A kernel that did not install completely: no reboot offer, and it can be taken out again.
+    KT_BAD=6.1.0-32-cloud-amd64
+    printf '%s\n' "Inst linux-image-$KT_BAD (6.1.129-1 Debian-Security:12/stable-security [amd64])" \
+        'Inst linux-image-cloud-amd64 [6.1.128-1] (6.1.129-1 Debian-Security:12/stable-security [amd64])' > "$K/sim"
+    install_effect() { mk_kernel "$KT_BAD" noinitrd; db_add "linux-image-$KT_BAD" 6.1.129-1; }
+    : > "$K/log"; rm -f "$K/state"
+    OUTPUT=$(kernel_update <<< $'y\ny' 2>&1) && kfail 'incomplete kernel reported as success'
+    [[ "$OUTPUT" = *'没有安装完整'* && "$OUTPUT" = *initramfs* ]] || kfail "incomplete kernel message: $OUTPUT"
+    [ ! -e "$K/state" ] || kfail 'incomplete kernel recorded as pending'
+    ! grep -q '^reboot$' "$K/log" || kfail 'reboot offered after an incomplete install'
+    grep -q -- "-y .* purge linux-image-$KT_BAD\$" "$K/log" || kfail 'incomplete kernel not removed on request'
+    rm -rf "$K/boot/vmlinuz-$KT_BAD" "$K/modules/$KT_BAD"
+    grep -v "$KT_BAD" "$K/boot/grub/grub.cfg" > "$K/grub.new"; mv "$K/grub.new" "$K/boot/grub/grub.cfg"
+
+    # A failed download leaves nothing behind: plain failure, no "do not reboot" alarm.
+    install_effect() { :; }
+    : > "$K/log"
+    OUTPUT=$(APT_INSTALL_RC=100; kernel_update <<< $'y\ny' 2>&1) && kfail 'failed download reported as success'
+    [[ "$OUTPUT" = *'没有装上'* && "$OUTPUT" != *'没有安装完整'* ]] || kfail "failed download message: $OUTPUT"
+    ! grep -q ' purge ' "$K/log" || kfail 'failed download offered a removal'
+    [ ! -e "$K/state" ] || kfail 'failed download recorded as pending'
+
+    # Debian backports: add the source from the mirror in use, and take it back when nothing was installed.
+    printf 'Release: bookworm\nRepo-URI: http://mirror.example/debian/\n\nRelease: bookworm-security\nRepo-URI: http://mirror.example/debian-security/\n' > "$K/indextargets"
+    echo ' linux-image-cloud-amd64 | 6.12.9-1~bpo12+1 | http://mirror.example/debian bookworm-backports/main amd64 Packages' > "$K/madison"
+    KT_BPO=6.12.9+bpo-cloud-amd64
+    printf '%s\n' "Inst linux-image-$KT_BPO (6.12.9-1~bpo12+1 Debian Backports:stable-backports [amd64])" \
+        'Inst linux-image-cloud-amd64 [6.1.128-1] (6.12.9-1~bpo12+1 Debian Backports:stable-backports [amd64])' > "$K/sim"
+    OUTPUT=$(kernel_newer_track <<< $'y\nn' 2>&1) || kfail "declined backports switch failed: $OUTPUT"
+    [ ! -e "$KERNEL_BACKPORTS_LIST" ] || kfail 'backports source left behind after cancelling'
+    install_effect() { mk_kernel "$KT_BPO"; db_add "linux-image-$KT_BPO" '6.12.9-1~bpo12+1'; }
+    : > "$K/log"
+    OUTPUT=$(kernel_newer_track <<< $'y\ny\n' 2>&1) || kfail "backports switch failed: $OUTPUT"
+    grep -qx 'deb http://mirror.example/debian bookworm-backports main' "$KERNEL_BACKPORTS_LIST" || kfail "backports source: $(cat "$KERNEL_BACKPORTS_LIST" 2>&1)"
+    grep -q -- '-y .* -t bookworm-backports install linux-image-cloud-amd64$' "$K/log" || kfail 'backports kernel not installed from backports'
+    [ "$(kernel_state_get expected)" = "$KT_BPO" ] || kfail 'backports kernel not recorded'
+    printf 'Release: bookworm-backports\nRepo-URI: http://mirror.example/debian/\n' >> "$K/indextargets"
+    rm -f "$KERNEL_BACKPORTS_LIST"; printf '0 upgraded.\n' > "$K/sim"
+    OUTPUT=$(kernel_newer_track <<< '' 2>&1) || kfail "repeat backports switch failed: $OUTPUT"
+    [ ! -e "$KERNEL_BACKPORTS_LIST" ] || kfail 'backports source duplicated although already enabled'
+    [[ "$OUTPUT" = *'没有比当前更新'* ]] || kfail "repeat backports message: $OUTPUT"
+
+    # Ubuntu HWE: LTS only, and the full metapackage follows the image metapackage.
+    (
+        : > "$K/db"; : > "$K/log"; KT_RUN=6.8.0-45-generic; rm -f "$K/state"
+        printf 'ID=ubuntu\nVERSION_ID="24.04"\nVERSION="24.10 (Oracular Oriole)"\n' > "$K/os-release"
+        OUTPUT=$(kernel_newer_track <<< y 2>&1) && kfail 'HWE offered on a non-LTS release'
+        printf 'ID=ubuntu\nVERSION_ID="24.04"\nVERSION="24.04.2 LTS (Noble Numbat)"\n' > "$K/os-release"
+        mk_kernel "$KT_RUN"; db_add "linux-image-$KT_RUN" 6.8.0-45.45
+        db_add linux-image-virtual 6.8.0-45.45 "linux-image-$KT_RUN"; db_add linux-virtual 6.8.0-45.45
+        for NAME in linux-image-virtual-hwe-24.04 linux-virtual-hwe-24.04; do
+            printf '  Installed: (none)\n  Candidate: 6.11.0-17.17~24.04.2\n' > "$K/policy-$NAME"
+        done
+        printf '  Installed: (none)\n  Candidate: (none)\n' > "$K/policy-linux-headers-virtual-hwe-24.04"
+        KT_HWE=6.11.0-17-generic
+        printf '%s\n' "Inst linux-image-$KT_HWE (6.11.0-17.17~24.04.2 Ubuntu:24.04/noble-updates [amd64])" \
+            'Inst linux-image-virtual-hwe-24.04 (6.11.0-17.17~24.04.2 Ubuntu:24.04/noble-updates [amd64])' > "$K/sim"
+        install_effect() { mk_kernel "$KT_HWE"; db_add "linux-image-$KT_HWE" '6.11.0-17.17~24.04.2'; }
+        OUTPUT=$(kernel_newer_track <<< $'y\n' 2>&1) || kfail "HWE switch failed: $OUTPUT"
+        grep -q -- '-y .* install linux-image-virtual-hwe-24.04 linux-virtual-hwe-24.04$' "$K/log" || kfail "HWE package set: $(cat "$K/log")"
+        db_add linux-image-virtual-hwe-24.04 6.11.0-17.17 "linux-image-$KT_HWE"
+        OUTPUT=$(KT_RUN=$KT_HWE; kernel_newer_track <<< y 2>&1) || kfail "HWE repeat failed: $OUTPUT"
+        [[ "$OUTPUT" = *'已经在 HWE'* ]] || kfail "HWE repeat message: $OUTPUT"
+        # The original metapackage still depends on the release kernel: that one is not an old kernel.
+        OUTPUT=$(KT_RUN=$KT_HWE; kernel_cleanup <<< y 2>&1) || kfail "cleanup after HWE failed: $OUTPUT"
+        [[ "$OUTPUT" = *'没有可清理'* && "$OUTPUT" = *'内核元包管理'* ]] || kfail "kernel held by a metapackage was offered for removal: $OUTPUT"
+        db_del linux-image-virtual
+        OUTPUT=$(KT_RUN=$KT_HWE; kernel_cleanup <<< y 2>&1) || kfail "cleanup without the old metapackage failed: $OUTPUT"
+        ! grep -q "^linux-image-6.8.0-45-generic" "$K/db" || kfail 'released kernel not cleaned after its metapackage was removed'
+    ) || exit 1
+
+    # RHEL family: the new release comes from check-update, old kernels go by exact name.
+    (
+        KT_PM=dnf; KT_RUN=5.14.0-427.13.1.el9_4.x86_64; KT_NEWVR=5.14.0-503.14.1.el9_5; rm -f "$K/state"; : > "$K/log"
+        rm -rf "$K/boot" "$K/modules"; mkdir -p "$K/boot/loader/entries" "$K/modules"
+        mk_el() {
+            echo kernel > "$K/boot/vmlinuz-$1"; echo initrd > "$K/boot/initramfs-$1.img"; mkdir -p "$K/modules/$1"
+            echo "linux /vmlinuz-$1" > "$K/boot/loader/entries/id-$1.conf"
+        }
+        mk_el "$KT_RUN"; printf '%s\n' 5.14.0-427.13.1.el9_4 > "$K/rpmdb"
+        rpm() {
+            local ARGS=" $* " V LAST="${*: -1}"
+            case "$ARGS" in
+                *" -qf "*) echo kernel-core; return 0 ;;
+                *" -e --test "*) return 0 ;;
+                *" --qf "*) while read -r V; do echo "$V.x86_64 kernel-core-$V.x86_64 $V"; done < "$K/rpmdb"; return 0 ;;
+            esac
+            case "$LAST" in
+                kernel-core|kernel-modules) return 0 ;;
+                kernel-core-*|kernel-modules-*) V=${LAST#kernel-core-}; V=${V#kernel-modules-}; grep -qx "${V%.x86_64}" "$K/rpmdb" ;;
+                *) return 1 ;;
+            esac
+        }
+        grubby() { echo "$K/boot/vmlinuz-$KT_NEWVR.x86_64"; }
+        dnf() {
+            local V
+            echo "dnf $*" >> "$K/log"
+            case " $* " in
+                *" check-update "*) printf 'kernel-core.x86_64    %s    baseos\nkernel-modules.x86_64    %s    baseos\n' "$KT_NEWVR" "$KT_NEWVR"; return 100 ;;
+                *" upgrade "*) mk_el "$KT_NEWVR.x86_64"; echo "$KT_NEWVR" >> "$K/rpmdb" ;;
+                *" remove "*) for V in "$@"; do case "$V" in kernel-core-*) V=${V#kernel-core-}; grep -vx "${V%.x86_64}" "$K/rpmdb" > "$K/rpmdb.new"; mv "$K/rpmdb.new" "$K/rpmdb" ;; esac; done ;;
+            esac
+            return 0
+        }
+        OUTPUT=$(kernel_update <<< $'y\n' 2>&1) || kfail "dnf update failed: $OUTPUT"
+        grep -q 'dnf -y upgrade kernel-core kernel-modules$' "$K/log" || kfail "dnf package set: $(cat "$K/log")"
+        [ "$(kernel_state_get expected)" = "$KT_NEWVR.x86_64" ] || kfail "dnf release not derived: $(kernel_state_get expected)"
+        [ "$(kernel_pending_release)" = "$KT_NEWVR.x86_64" ] || kfail 'dnf pending kernel'
+        echo 5.14.0-362.8.1.el9_3 >> "$K/rpmdb"; mk_el 5.14.0-362.8.1.el9_3.x86_64
+        OUTPUT=$(kernel_cleanup <<< y 2>&1) || kfail "dnf cleanup failed: $OUTPUT"
+        grep -q 'dnf -y remove kernel-core-5.14.0-362.8.1.el9_3.x86_64 kernel-modules-5.14.0-362.8.1.el9_3.x86_64$' "$K/log" || kfail "dnf cleanup set: $(cat "$K/log")"
+        OUTPUT=$(kernel_newer_track 2>&1) && kfail 'newer series offered on RHEL'
+        [[ "$OUTPUT" = *ELRepo* ]] || kfail "RHEL newer-series message: $OUTPUT"
+    ) || exit 1
+
+    # Alpine: one kernel per series, release derived from the package version.
+    (
+        KT_PM=apk; KT_RUN=6.6.58-0-virt; rm -f "$K/state"; : > "$K/log"; echo 6.6.58-r0 > "$K/apkver"
+        rm -rf "$K/boot" "$K/modules"; mkdir -p "$K/boot/extlinux" "$K/modules/$KT_RUN"
+        echo kernel > "$K/boot/vmlinuz-virt"; echo initrd > "$K/boot/initramfs-virt"
+        echo 'LINUX vmlinuz-virt' > "$K/boot/extlinux/extlinux.conf"
+        kernel_apk_diskless() { return 1; }
+        apk() {
+            echo "apk $*" >> "$K/log"
+            case " $* " in
+                *" info -e linux-virt "*) return 0 ;;
+                *" info -e "*) return 1 ;;
+                *" info -v "*) echo "linux-virt-$(cat "$K/apkver")"; echo 'linux-firmware-none-20240513-r0' ;;
+                *" --simulate "*) [ "$(cat "$K/apkver")" = 6.6.63-r0 ] && echo 'OK: 100 MiB in 50 packages' || echo '(1/1) Upgrading linux-virt (6.6.58-r0 -> 6.6.63-r0)' ;;
+                *" add --upgrade "*) echo 6.6.63-r0 > "$K/apkver"; rm -rf "$K/modules/$KT_RUN"; mkdir -p "$K/modules/6.6.63-0-virt" ;;
+            esac
+            return 0
+        }
+        [ "$(kernel_installed_list)" = '6.6.58-0-virt linux-virt 6.6.58-r0' ] || kfail "apk kernel list: $(kernel_installed_list)"
+        OUTPUT=$(kernel_update <<< $'y\n' 2>&1) || kfail "apk update failed: $OUTPUT"
+        [[ "$OUTPUT" = *'没有可回退'* ]] || kfail "apk preview lacks the no-fallback warning: $OUTPUT"
+        [ "$(kernel_state_get expected)" = 6.6.63-0-virt ] || kfail "apk release not derived: $(kernel_state_get expected)"
+        [ "$(kernel_pending_release)" = 6.6.63-0-virt ] || kfail 'apk pending kernel'
+        OUTPUT=$(kernel_update <<< '' 2>&1) || kfail "apk repeat failed: $OUTPUT"
+        [[ "$OUTPUT" = *'已是最新'* ]] || kfail "apk up-to-date message: $OUTPUT"
+        kernel_apk_diskless() { return 0; }
+        OUTPUT=$(kernel_update <<< y 2>&1) && kfail 'diskless Alpine was not refused'
+        [[ "$OUTPUT" = *update-kernel* ]] || kfail "diskless message: $OUTPUT"
+    ) || exit 1
+)
+
 echo "Fault injection tests passed."

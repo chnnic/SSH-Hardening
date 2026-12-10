@@ -28,6 +28,7 @@ PARTS=(
     src/modules/nft.sh
     src/modules/ddns.sh
     src/modules/qga.sh
+    src/modules/kernel.sh
     src/modules/main.sh
 )
 
