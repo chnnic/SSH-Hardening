@@ -38,6 +38,7 @@ VPS 开荒脚本 CLI
   --system-toolbox-menu  安全与诊断
   --stun-test            STUN / UDP / NAT 检测
   --qga-menu             QEMU Guest Agent 检测 / 卸载
+  --kernel-menu          Linux 内核更新
   --hostname-menu        修改系统 hostname
   --docker-menu          Docker 管理
   --software-menu        软件与重装
@@ -146,12 +147,12 @@ main_menu() {
         menu_pair "t" "时间与时区" "s" "Swap 管理"
         menu_pair "h" "安全与诊断" "a" "软件与重装"
         menu_pair "d" "Docker 管理" "m" "脚本管理"
-        menu_pair "g" "监控告警中心" "" "" "$CYAN" "$CYAN"
+        menu_pair "g" "监控告警中心" "k" "内核更新" "$CYAN" "$GREEN"
         echo ""
         menu_pair "0" "退出脚本" "00" "退出脚本" "$RED" "$RED"
         box_bot
         echo ""
-        menu_read CHOICE '选择功能 [0-9 / n / t / s / h / a / d / m / g]: ' || return 0
+        menu_read CHOICE '选择功能 [0-9 / n / t / s / h / a / d / m / g / k]: ' || return 0
         audit_action "主菜单选择 $CHOICE" INFO
 
         case "$CHOICE" in
@@ -172,6 +173,7 @@ main_menu() {
             d|D) docker_menu ;;
             m|M) self_manage_menu ;;
             g|G) monitor_alert_home_menu ;;
+            k|K) kernel_menu ;;
             0) safe_clear; echo -e "${GREEN}已退出。${NC}"; exit 0 ;;
             *) warn "无效选项，请重新输入。"; sleep 1 ;;
         esac
@@ -289,6 +291,10 @@ case "${1:-}" in
         ;;
     --qga-menu)
         qga_menu
+        exit $?
+        ;;
+    --kernel-menu)
+        kernel_menu
         exit $?
         ;;
     --hostname-menu)

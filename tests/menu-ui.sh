@@ -110,7 +110,7 @@ common_software_menu <<< $'1\t00\n0' >/dev/null
         monitor_alert_resource_menu monitor_alert_service_checks_menu monitor_alert_traffic_menu \
         monitor_alert_daily_menu monitor_alert_renew_menu monitor_alert_advanced_menu \
         monitor_alert_quick_setup_menu monitor_alert_legacy_config_menu \
-        system_toolbox_menu config_transfer_menu stun_nat_menu qga_menu login_security_logs; do
+        system_toolbox_menu config_transfer_menu stun_nat_menu qga_menu kernel_menu login_security_logs; do
         OUT=$("$FN" <<< 0; echo RETURNED)
         [[ "$OUT" = *RETURNED* ]] || fail "$FN 0"
         OUT=$("$FN" <<< 00; echo SURVIVED)
