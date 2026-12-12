@@ -306,6 +306,10 @@ set_login_mode() {
             local CANDIDATE; CANDIDATE=$(mktemp)
             cp "$SSHD_CONFIG" "$CANDIDATE"
             set_config_file "$CANDIDATE" "PasswordAuthentication" "no"
+            # 两个名称是同一设置；同时覆盖托管块内可能已有的别名，
+            # 并放在 Include 之前，关闭 PAM 的另一条密码认证路径。
+            set_config_file "$CANDIDATE" "KbdInteractiveAuthentication" "no"
+            set_config_file "$CANDIDATE" "ChallengeResponseAuthentication" "no"
             set_config_file "$CANDIDATE" "PubkeyAuthentication"   "yes"
             set_config_file "$CANDIDATE" "PermitRootLogin"        "prohibit-password"
             if ! confirm_file_diff "$SSHD_CONFIG" "$CANDIDATE" "SSH 仅密钥登录"; then

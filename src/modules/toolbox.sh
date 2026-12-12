@@ -94,16 +94,20 @@ config_archive_extract() {
 }
 
 config_backup_prune() {
-    local FILES=() f REMOVE_COUNT i
+    local FILES=() f REMOVE_COUNT i REMOVED=0 NEWEST="${1:-}"
     while IFS= read -r f; do FILES+=("$f"); done < <(
         find "$VPS_BACKUP_DIR" -maxdepth 1 -type f -name '*.tar.gz' 2>/dev/null | sort -r
     )
     [ "${#FILES[@]}" -le "$VPS_BACKUP_KEEP" ] && return 0
     REMOVE_COUNT=$((${#FILES[@]} - VPS_BACKUP_KEEP))
-    for ((i=${#FILES[@]}-1; i>=VPS_BACKUP_KEEP; i--)); do
-        rm -f "${FILES[$i]}"
+    for ((i=${#FILES[@]}-1; i>=0 && REMOVED<REMOVE_COUNT; i--)); do
+        f=${FILES[$i]}
+        # 正在恢复的源归档、新生成的备份、活动回滚快照都不能被保留策略删除。
+        [ "$f" != "$NEWEST" ] && [ "$f" != "${CONFIG_BACKUP_PROTECTED:-}" ] \
+            && [ "$f" != "${SAFETY_SNAPSHOT:-}" ] || continue
+        rm -f "$f" && REMOVED=$((REMOVED + 1))
     done
-    audit_action "自动清理 $REMOVE_COUNT 个旧配置备份" SUCCESS
+    audit_action "自动清理 $REMOVED 个旧配置备份（使用中的归档保留）" SUCCESS
 }
 
 # 回滚脚本醒来后先屏蔽 TERM/INT/HUP 再写 .fired 标记：一旦开始恢复就不会被半途杀掉，
@@ -124,7 +128,7 @@ safety_pid_is_ours() {
 safety_disarm() {
     local PID="${SAFETY_PID:-}" SCRIPT="${SAFETY_SCRIPT:-}" i
     [ -n "$PID" ] || return 0
-    SAFETY_PID="" SAFETY_SCRIPT=""
+    SAFETY_PID="" SAFETY_SCRIPT="" SAFETY_SNAPSHOT=""
     if [ -z "$SCRIPT" ] || [ ! -e "${SCRIPT}.fired" ]; then
         if safety_pid_is_ours "$PID" "$SCRIPT"; then
             kill "$PID" 2>/dev/null || true
@@ -153,7 +157,7 @@ cancel_safety_timer() {
 safety_rollback_now() {
     local PID="${SAFETY_PID:-}" SCRIPT="${SAFETY_SCRIPT:-}" i
     [ -n "$PID" ] || return 0
-    SAFETY_PID="" SAFETY_SCRIPT=""
+    SAFETY_PID="" SAFETY_SCRIPT="" SAFETY_SNAPSHOT=""
     if [ -n "$SCRIPT" ] && [ ! -e "${SCRIPT}.fired" ] && safety_pid_is_ours "$PID" "$SCRIPT"; then
         kill "$PID" 2>/dev/null || true
     fi
@@ -252,34 +256,104 @@ config_backup_create() {
     rm -f "$LIST"
     chmod 600 "$FILE"
     audit_action "创建配置备份 $(basename "$FILE")" SUCCESS
-    config_backup_prune
+    config_backup_prune "$FILE"
     if [ "$QUIET" = true ]; then printf '%s\n' "$FILE"; else info "配置已备份：$FILE"; fi
 }
 
+# 只处理本次归档实际包含的网络配置，不重载整个 nftables ruleset。
+config_restore_has_path() {
+    local MEMBERS="$1" PREFIX="$2"
+    awk -v p="$PREFIX" '$0 == p || index($0, p "/") == 1 {found=1} END {exit !found}' <<< "$MEMBERS"
+}
+
+config_restore_network() {
+    local MEMBERS="$1" ROOT="${CONFIG_RESTORE_ROOT:-/}" ENABLED STATE PORT LISTENERS i
+    if command -v sshd >/dev/null 2>&1; then
+        sshd -t 2>/dev/null || { error "恢复后的 SSH 配置校验失败"; return 1; }
+    fi
+    # 先应用防火墙，再切换 SSH 监听端口；任何一步失败都由调用方立即回滚。
+    if config_restore_has_path "$MEMBERS" etc/ufw && command -v ufw >/dev/null 2>&1; then
+        ENABLED=$(awk -F= '/^[[:space:]]*ENABLED=/ {gsub(/[[:space:]"\047]/, "", $2); print $2}' "${ROOT%/}/etc/ufw/ufw.conf" 2>/dev/null || true)
+        STATE=$(fw_running ufw)
+        case "$ENABLED" in
+            no) ufw --force disable >/dev/null 2>&1 || return 1
+                [ "$(fw_running ufw)" = inactive ] || return 1 ;;
+            yes) if [ "$STATE" = active ]; then ufw reload >/dev/null 2>&1 || return 1
+                 else ufw --force enable >/dev/null 2>&1 || return 1; fi
+                 [ "$(fw_running ufw)" = active ] || return 1 ;;
+            *) [ "$STATE" != active ] || ufw reload >/dev/null 2>&1 || return 1 ;;
+        esac
+    fi
+    if config_restore_has_path "$MEMBERS" etc/firewalld && svc_is_active firewalld; then
+        firewall-cmd --reload >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1 || return 1
+    fi
+    if config_restore_has_path "$MEMBERS" "${NFT_MANAGED_FILE#/}"; then
+        nft_reload_managed_tables "$NFT_MANAGED_FILE" || return 1
+    fi
+    if config_restore_has_path "$MEMBERS" etc/NetworkManager && svc_is_active NetworkManager; then
+        svc_restart NetworkManager || return 1
+    fi
+    if { config_restore_has_path "$MEMBERS" etc/systemd/resolved.conf \
+        || config_restore_has_path "$MEMBERS" etc/systemd/resolved.conf.d; } && svc_is_active systemd-resolved; then
+        svc_restart systemd-resolved || return 1
+    fi
+    if { config_restore_has_path "$MEMBERS" etc/resolvconf.conf \
+        || config_restore_has_path "$MEMBERS" etc/resolvconf; } && command -v resolvconf >/dev/null 2>&1; then
+        resolvconf -u || return 1
+    fi
+    if command -v sshd >/dev/null 2>&1; then
+        restart_ssh || { error "恢复后 SSH 重启失败"; return 1; }
+        if command -v ss >/dev/null 2>&1; then
+            local PORTS
+            PORTS=$(sshd_effective_ports) || return 1
+            [ -n "$PORTS" ] || { error "无法确认恢复后的 SSH 端口"; return 1; }
+            for PORT in $PORTS; do
+                for i in 1 2 3; do
+                    LISTENERS=$(ss -H -ltn 2>/dev/null | awk '{print $4}')
+                    grep -qE "[:.]${PORT}\$" <<< "$LISTENERS" && break
+                    [ "$i" = 3 ] && { error "恢复后的 SSH ${PORT}/tcp 未监听"; return 1; }
+                    sleep 1
+                done
+            done
+        else
+            warn "缺少 ss，无法自动验证 SSH 监听；请务必从新终端测试"
+        fi
+    fi
+    return 0
+}
+
 config_backup_restore() {
-    local FILE="$1"
+    local FILE="$1" PIN_DIR PINNED MEMBERS LINE UNDO=() CONFIG_BACKUP_PROTECTED
     [ -f "$FILE" ] || { error "备份不存在"; return 1; }
+    safety_resolve_pending || return 1
     config_archive_validate "$FILE" || return 1
-    warn "恢复将覆盖当前配置，并重启相关服务。"
+    warn "恢复将覆盖配置，并应用 SSH、防火墙及已运行的 DNS 后端；其他服务和 sysctl 仅恢复文件。"
     read -rp "  输入 RESTORE 确认恢复: " CONFIRM
     [ "$CONFIRM" = "RESTORE" ] || { warn "已取消"; return; }
-    config_backup_create before_restore true >/dev/null || return 1
-    safety_arm config_restore || return 1
-    if ! config_archive_extract "$FILE"; then
-        error "恢复失败，已保留恢复前快照"
+    # 输入固定到私有副本，之后的保留策略或外部替换不影响实际恢复内容。
+    PIN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vps-config-restore.XXXXXX") || return 1
+    PINNED="$PIN_DIR/restore.tar.gz"
+    CONFIG_BACKUP_PROTECTED="$(cd "$(dirname "$FILE")" && pwd)/$(basename "$FILE")"
+    if ! cp "$FILE" "$PINNED" || ! config_archive_validate "$PINNED"; then
+        rm -rf "$PIN_DIR"; return 1
+    fi
+    MEMBERS=$(tar -tzf "$PINNED" | sed -e 's#^\./##' -e 's#/$##') || { rm -rf "$PIN_DIR"; return 1; }
+    while IFS= read -r LINE; do UNDO+=("$LINE"); done < <(dns_rollback_commands /etc/resolv.conf)
+    if ! config_backup_create before_restore true >/dev/null \
+        || ! safety_arm config_restore "${UNDO[@]+"${UNDO[@]}"}"; then
+        rm -rf "$PIN_DIR"; return 1
+    fi
+    if ! config_archive_extract "$PINNED" || ! config_restore_network "$MEMBERS"; then
+        rm -rf "$PIN_DIR"
+        error "恢复或运行状态验证失败，正在撤销变更"
         audit_action "恢复配置 $(basename "$FILE")" FAILED
+        safety_rollback_now
         return 1
     fi
-    if command -v sshd >/dev/null 2>&1 && ! sshd -t 2>/dev/null; then
-        error "恢复后的 SSH 配置语法错误，请从 before_restore 快照恢复"
-        audit_action "恢复配置 $(basename "$FILE") SSH校验失败" FAILED
-        return 1
-    fi
-    restart_ssh 2>/dev/null || true
-    command -v systemctl >/dev/null 2>&1 && systemctl restart systemd-resolved 2>/dev/null || true
-    nft_reload_managed_tables "$NFT_MANAGED_FILE" || true
+    rm -rf "$PIN_DIR"
     audit_action "恢复配置 $(basename "$FILE")" SUCCESS
-    info "配置恢复完成"
+    info "配置文件和网络服务恢复完成；自动回滚保护仍在"
+    ui_hint "sysctl、Caddy、Fail2ban、DDNS 等其余配置请在对应菜单检查后应用；本次不自动启动未运行服务"
     safety_confirm
 }
 
@@ -3064,6 +3138,7 @@ safety_arm() {
     [ "$#" -eq 0 ] || EXTRA_UNDO=$(printf '%s\n' "$@")
     safety_resolve_pending || return 1
     SNAP=$(config_backup_create "safety_${LABEL}" true) || return 1
+    SAFETY_SNAPSHOT="$SNAP"
     command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active' && UFW_STATE="active"
     svc_is_active firewalld && FIREWALLD_STATE="active"
     # 删除 sysctl 文件不会改变运行值：记录当前 IPv6 开关，回滚时显式写回。
