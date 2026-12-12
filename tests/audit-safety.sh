@@ -27,6 +27,75 @@ sleep() { :; }
     [ "${#REINSTALL_AUTH_ARGS[@]}" = 0 ] || fail 'restricted-only setup produced credentials'
 )
 
+# Debian 13: exercise only a harmless miniature engine, never the real installer.
+(
+    AT_STAGE="$AT_TMP/debian13"
+    mkdir -p "$AT_STAGE"
+    AT_SCRIPT="$AT_STAGE/reinstall.sh"
+    printf 'original\n' > "$AT_SCRIPT"
+    AT_HASH=$(file_sha256 "$AT_SCRIPT")
+    curl() {
+        local AT_OUT="" AT_URL
+        while [ "$#" -gt 1 ]; do
+            if [ "$1" = -o ]; then AT_OUT="$2"; shift; fi
+            shift
+        done
+        AT_URL="$1"
+        case "$AT_URL" in
+            https://gh-proxy.org/https://example.invalid/debian.cfg)
+                [ "$AT_BAD" != both ] && printf 'original\n' > "$AT_OUT" || return 1 ;;
+            *) printf 'not the preseed\n' > "$AT_OUT" ;;
+        esac
+    }
+    AT_BAD=none
+    reinstall_debian13_fetch https://example.invalid debian.cfg "$AT_HASH" "$AT_STAGE/result" >/dev/null
+    cmp "$AT_SCRIPT" "$AT_STAGE/result" || fail 'proxy returned the wrong preseed'
+    AT_BAD=both
+    ! reinstall_debian13_fetch https://example.invalid debian.cfg "$AT_HASH" "$AT_STAGE/result" >/dev/null || fail 'accepted corrupt preseed'
+    ! reinstall_debian13_prepare "$AT_SCRIPT" debian 13 >/dev/null || fail 'failed download launched engine'
+    grep -qx original "$AT_SCRIPT" || fail 'failed download replaced reset script'
+
+    # Match the pinned upstream hooks. No real paths or boot changes in the fixture.
+    reinstall_debian13_stage() {
+        local D="$1"
+        printf '%s\n' 'if wget "$confhome/logviewer.html" -O /tmp/web$web_path; then' > "$D/debian.cfg"
+        printf 'viewer\n' > "$D/logviewer.html"
+        cat > "$D/reinstall.sh" <<'STUB'
+#!/bin/bash
+set -eE
+cd "$vps_stage"
+mkdir -p configs usr/lib/fetch-url
+echo supported > usr/lib/fetch-url/file
+mod_initrd_debian_kali() { :; }
+if false; then
+    curl -LO "$confhome/fix-eth-name.sh"
+    curl -LO "$confhome/fix-eth-name.service"
+    curl -LO "$confhome/get-xda.sh"
+    curl -LO "$confhome/ttys.sh"
+    curl -Lo $initrd_dir/trans.sh $confhome/trans.sh
+    curl -Lo $initrd_dir/initrd-network.sh $confhome/initrd-network.sh
+    find . | cpio --quiet -o -H newc -R 0:0 | gzip -1 >/reinstall-initrd
+fi
+        mod_initrd_debian_kali
+        nextos_cmdline+=" url=$nextos_ks"
+test "$nextos_cmdline" = ' url=file:///configs/debian.cfg'
+grep -Fq 'cp /configs/logviewer.html' configs/debian.cfg
+cmp configs/logviewer.html logviewer.html
+test "$*" = 'debian 13 --ssh-port 58585'
+echo ok > ../ran
+STUB
+        [ "$AT_BAD" != drift ] || printf '        mod_initrd_debian_kali\n' >> "$D/reinstall.sh"
+    }
+    AT_BAD=drift
+    ! reinstall_debian13_prepare "$AT_SCRIPT" debian 13 >/dev/null || fail 'accepted changed upstream hooks'
+    [ ! -e "$AT_STAGE/ran" ] && grep -qx original "$AT_SCRIPT" || fail 'incompatible patch reached engine'
+    AT_BAD=none
+    reinstall_debian13_prepare "$AT_SCRIPT" debian 13 --ssh-port 58585 >/dev/null
+    grep -qx ok "$AT_STAGE/ran" || fail 'local preseed did not reach installer'
+    grep -Fq 'url=$nextos_ks' "$AT_SCRIPT" || fail 'reset script was patched'
+    [ -z "$(find "$AT_STAGE" -name '.vps-debian13.*')" ] || fail 'preparation files leaked'
+)
+
 # The legacy directive name also closes modern keyboard-interactive/PAM authentication.
 (
     SSHD_CONFIG="$AT_TMP/sshd_config"

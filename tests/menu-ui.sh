@@ -159,6 +159,11 @@ grep -q '重启请求失败' "$TMP/failed-reboot" || fail 'reboot failure messag
     # shellcheck disable=SC2034 # production runner consumes this array
     reinstall_collect_auth_args() { REINSTALL_AUTH_ARGS=(--ssh-port 58585); }
     reinstall_download_engine() { return "${DOWNLOAD_RC:-0}"; }
+    reinstall_debian13_prepare() {
+        [ "${DOWNLOAD_RC:-0}" = 0 ] || return 1
+        printf '%s\n' "$*" >> "$TMP/preseed-engine"
+        return "$ENGINE_RC"
+    }
     bash() { printf '%s\n' "$*" >> "$TMP/engine"; return "$ENGINE_RC"; }
     reinstall_reboot_menu() { echo ready >> "$TMP/ready"; }
     ENGINE_RC=1
@@ -173,8 +178,11 @@ grep -q '重启请求失败' "$TMP/failed-reboot" || fail 'reboot failure messag
     [[ ! -e "$TMP/ready" ]] || fail 'cancelled engine exposed reboot'
     reinstall_run_target Debian debian 13 <<< ERASE-ALL-DATA >/dev/null
     [[ $(wc -l < "$TMP/ready" | tr -d ' ') = 1 ]] || fail 'success omitted reboot menu'
+    grep -q 'debian 13 --ssh-port 58585' "$TMP/preseed-engine" || fail 'Debian 13 bypassed local preseed preparation'
+    reinstall_run_target Debian debian 12 <<< ERASE-ALL-DATA >/dev/null
+    grep -q 'debian 12 --ssh-port 58585' "$TMP/engine" || fail 'Debian 12 path changed'
     reinstall_run_target RAW dd --img https://example.invalid/image.raw <<< ERASE-ALL-DATA >/dev/null
-    [[ $(wc -l < "$TMP/ready" | tr -d ' ') = 2 ]] || fail 'DD omitted reboot menu'
+    [[ $(wc -l < "$TMP/ready" | tr -d ' ') = 3 ]] || fail 'DD omitted reboot menu'
     grep -q 'dd --img https://example.invalid/image.raw --ssh-port 58585' "$TMP/engine" || fail 'DD arguments changed'
 )
 
