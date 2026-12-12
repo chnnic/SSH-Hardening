@@ -207,13 +207,19 @@ reinstall_download_engine() {
 
 reinstall_collect_auth_args() {
     REINSTALL_AUTH_ARGS=()
-    local SSH_PORT PASSWORD PASSWORD2 TYPE BODY COMMENT FINGER KEY_ARGS=() SKIPPED=0
+    local SSH_PORT PASSWORD PASSWORD2 TYPE BODY OPTIONS COMMENT FINGER KEY_ARGS=() SKIPPED=0
     SSH_PORT=$(get_config Port); SSH_PORT=${SSH_PORT:-22}
     echo -e "  新系统 SSH 端口 / New system SSH port：${BOLD}$SSH_PORT${NC}"
-    # 全部公钥都带到新系统；上游只接受 ssh-rsa / ssh-ed25519 / ecdsa-sha2-nistp*。
-    while IFS=$'\t' read -r _ TYPE BODY _ COMMENT; do
+    # 只迁移普通登录公钥。不能剥掉 command/from/restrict 等选项后扩大权限；
+    # 强制命令依赖旧系统文件，也不能假定它在新系统中仍然适用。
+    while IFS=$'\t' read -r _ TYPE BODY OPTIONS COMMENT; do
         [ -n "$TYPE" ] || continue
         FINGER=$(ssh_pubkey_fingerprint "$TYPE" "$BODY")
+        if [ "$OPTIONS" = 1 ]; then
+            SKIPPED=$((SKIPPED + 1))
+            echo -e "    ${YELLOW}✗${NC} ${TYPE} ${COMMENT:-（无备注）} ${DIM}${FINGER}（带授权选项，为保留安全边界不迁移）${NC}"
+            continue
+        fi
         case "$TYPE" in
             ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521)
                 KEY_ARGS+=(--ssh-key "$TYPE $BODY${COMMENT:+ $COMMENT}")
@@ -234,6 +240,10 @@ reinstall_collect_auth_args() {
         }
         REINSTALL_AUTH_ARGS=(--ssh-port "$SSH_PORT" "${KEY_ARGS[@]}")
         return 0
+    fi
+    if [ "$SKIPPED" -gt 0 ]; then
+        reinstall_bilingual_error "没有可安全迁移的登录公钥，已取消；请先添加你自己的普通登录公钥" "No safely transferable login key; add your own unrestricted login key first"
+        return 1
     fi
     reinstall_bilingual_warn "未检测到 SSH 公钥，需要为新系统设置 root 密码" "No SSH public key found; set a root password for the new system"
     echo -e "  ${DIM}Enter new root password (visible)${NC}"

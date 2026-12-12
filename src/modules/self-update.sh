@@ -79,15 +79,18 @@ file_sha256() {
     fi
 }
 
-self_atomic_replace() {
+self_atomic_replace() (
     local SOURCE="$1" DEST="$2" INSTALL_TMP
     mkdir -p "$(dirname "$DEST")" || return 1
-    INSTALL_TMP="$(dirname "$DEST")/.vps-tools.update.$$"
+    INSTALL_TMP=$(mktemp "$(dirname "$DEST")/.vps-tools.update.XXXXXX") || return 1
+    trap 'rm -f -- "$INSTALL_TMP"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
     if ! install -m 755 "$SOURCE" "$INSTALL_TMP" || ! mv -f "$INSTALL_TMP" "$DEST"; then
         rm -f "$INSTALL_TMP"
         return 1
     fi
-}
+)
 
 self_script_valid() {
     local FILE="$1"
@@ -471,44 +474,93 @@ self_offline_bundle_create() {
     printf '%s\n' "$BUNDLE"
 }
 
+# 只接受官方版本目录包与旧版平铺包；不执行包内 install.sh。
+self_offline_archive_script() {
+    local PACKAGE="$1" STAGE="$2" MEMBER REL CANDIDATE FILE="" COUNT=0 SHA_FILE EXPECTED ACTUAL
+    tar -tzf "$PACKAGE" > "$STAGE/members" 2>/dev/null || { error "离线包损坏" >&2; return 1; }
+    while IFS= read -r MEMBER; do
+        REL=${MEMBER#./}; REL=${REL%/}
+        [ -n "$REL" ] || continue
+        case "$REL" in
+            vps-tools-offline-V*)
+                CANDIDATE=${REL%%/*}
+                [[ "$CANDIDATE" =~ ^vps-tools-offline-V[0-9]+[.][0-9]+([.][0-9]+)?$ ]] || return 1
+                [ "$REL" != "$CANDIDATE" ] || continue
+                REL=${REL#*/} ;;
+        esac
+        case "$REL" in
+            SSH-Hardening.sh|SSH-Hardening.sh.sha256|vps-tools.sh|vps-tools.sh.sha256|install.sh|README.txt) ;;
+            *) error "离线包包含不支持的路径：$MEMBER" >&2; return 1 ;;
+        esac
+    done < "$STAGE/members"
+    # 不允许符号链接、硬链接或设备文件，避免解包/读取时越出私有目录。
+    tar -tvzf "$PACKAGE" > "$STAGE/types" 2>/dev/null || return 1
+    awk 'substr($1,1,1) != "-" && substr($1,1,1) != "d" {bad=1} END {exit bad}' "$STAGE/types" \
+        || { error "离线包包含链接或特殊文件" >&2; return 1; }
+    mkdir "$STAGE/payload" || return 1
+    tar -xzf "$PACKAGE" -C "$STAGE/payload" --no-same-owner || return 1
+    while IFS= read -r CANDIDATE; do
+        COUNT=$((COUNT + 1)); FILE="$CANDIDATE"
+    done < <(find "$STAGE/payload" -maxdepth 2 -type f \( -name SSH-Hardening.sh -o -name vps-tools.sh \))
+    [ "$COUNT" = 1 ] || { error "离线包必须恰好包含一份主脚本" >&2; return 1; }
+    SHA_FILE="$FILE.sha256"
+    [ -f "$SHA_FILE" ] || { error "离线包缺少对应的 SHA256 文件" >&2; return 1; }
+    EXPECTED=$(awk 'NR==1 {print $1}' "$SHA_FILE" | tr '[:upper:]' '[:lower:]')
+    [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]] || { error "SHA256 格式无效" >&2; return 1; }
+    ACTUAL=$(file_sha256 "$FILE") || return 1
+    [ "$EXPECTED" = "$ACTUAL" ] || { error "离线包校验失败" >&2; return 1; }
+    printf '%s\n' "$FILE"
+}
+
 self_offline_bundle_install() {
-    local PACKAGE="$1" TMPDIR FILE SHA_FILE EXPECTED ACTUAL DEST SRC_FILE
+    safety_resolve_pending || return 1
+    self_offline_bundle_install_worker "$1"
+}
+
+self_offline_bundle_install_worker() (
+    local PACKAGE="$1" WORK_DIR DEST SRC_FILE SAVED=""
     [ -f "$PACKAGE" ] || { error "离线包不存在"; return 1; }
-    TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/vps-offline-install.XXXXXX") || return 1
+    WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vps-offline-install.XXXXXX") || return 1
+    trap 'rm -rf -- "$WORK_DIR"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
     case "$PACKAGE" in
         *.tar.gz|*.tgz)
-            tar -xzf "$PACKAGE" -C "$TMPDIR" || { rm -rf "$TMPDIR"; error "解包失败"; return 1; }
-            FILE=$(find "$TMPDIR" -maxdepth 1 -type f \( -name 'SSH-Hardening.sh' -o -name 'vps-tools.sh' -o -name '*.sh' \) | head -1)
-            [ -n "$FILE" ] || FILE=$(find "$TMPDIR" -maxdepth 1 -type f ! -name '*.sha256' | head -1)
-            SHA_FILE=$(find "$TMPDIR" -maxdepth 1 -type f -name '*.sha256' | head -1)
-            [ -n "$FILE" ] || { rm -rf "$TMPDIR"; error "离线包中没有脚本文件"; return 1; }
-            if [ -n "$SHA_FILE" ]; then
-                EXPECTED=$(awk 'NR==1{print $1}' "$SHA_FILE")
-                ACTUAL=$(file_sha256 "$FILE" 2>/dev/null || true)
-                [ -n "$ACTUAL" ] && [ "$ACTUAL" = "$EXPECTED" ] || { rm -rf "$TMPDIR"; error "离线包校验失败"; return 1; }
-            fi
-            SRC_FILE="$FILE"
+            cp "$PACKAGE" "$WORK_DIR/package.tar.gz" || return 1
+            SRC_FILE=$(self_offline_archive_script "$WORK_DIR/package.tar.gz" "$WORK_DIR") || { error "离线包验证失败，未安装"; return 1; }
             ;;
         *.sh)
-            SRC_FILE="$PACKAGE"
-            bash -n "$SRC_FILE" 2>/dev/null || { rm -rf "$TMPDIR"; error "脚本语法校验失败"; return 1; }
+            SRC_FILE="$WORK_DIR/SSH-Hardening.sh"
+            cp "$PACKAGE" "$SRC_FILE" || return 1
+            warn "裸 .sh 文件不附带校验和，请确保来源可信"
             ;;
         *)
-            rm -rf "$TMPDIR"
             error "仅支持 .sh / .tar.gz / .tgz 离线包"
             return 1
             ;;
     esac
+    self_script_valid "$SRC_FILE" || { error "脚本语法或版本标记校验失败，未安装"; return 1; }
     DEST="${LOCAL_SCRIPT:-/usr/local/bin/vps-tools}"
-    mkdir -p "$(dirname "$DEST")" 2>/dev/null || { rm -rf "$TMPDIR"; error "无法创建安装目录"; return 1; }
-    cp "$SRC_FILE" "$DEST" || { rm -rf "$TMPDIR"; error "安装失败"; return 1; }
-    chmod 700 "$DEST" 2>/dev/null || true
+    if [ -f "$DEST" ]; then
+        mkdir -p "$VPS_VERSION_DIR" && chmod 700 "$VPS_VERSION_DIR" || return 1
+        SAVED=$(mktemp "$VPS_VERSION_DIR/before_offline_$(date +%Y%m%d_%H%M%S).XXXXXX") || return 1
+        if ! cp "$DEST" "$SAVED" || ! chmod 700 "$SAVED" || ! mv "$SAVED" "$SAVED.sh"; then
+            rm -f "$SAVED"; error "旧版本备份失败，未安装"; return 1
+        fi
+        SAVED="$SAVED.sh"
+    fi
+    if ! self_atomic_replace "$SRC_FILE" "$DEST"; then
+        error "安装失败，原脚本未被替换"
+        audit_action "离线安装脚本失败" FAILED
+        return 1
+    fi
     self_install_shortcut v || warn "快捷键 v 创建失败"
     self_install_shortcut V || warn "快捷键 V 创建失败"
     audit_action "离线安装脚本 $(basename "$PACKAGE")" SUCCESS
     info "离线安装完成：$DEST"
-    rm -rf "$TMPDIR"
-}
+    [ -z "$SAVED" ] || info "旧版本已保留：$SAVED"
+    ui_hint "请退出后重新运行 v，加载刚安装的版本"
+)
 
 # ── 脚本管理菜单 ──────────────────────────────────────────
 # ── 删除本地脚本和快捷键 ─────────────────────────────────

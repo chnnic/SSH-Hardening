@@ -1,4 +1,4 @@
-# VPS 开荒脚本 V3.13.13
+# VPS 开荒脚本 V3.13.14
 
 > **银趴火山帮** 出品 · SSH · BBR · DDNS · Caddy · Firewall · NFT 转发
 
@@ -16,7 +16,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ### 离线安装包
 
-适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.13** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
+适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.14** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
 
 **方式一：中国内地 VPS 通过加速链接直接下载**
 
@@ -24,12 +24,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ```bash
 cd /root
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.13/vps-tools-offline-V3.13.13.tar.gz
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.13/vps-tools-offline-V3.13.13.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.13.tar.gz.sha256
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.14/vps-tools-offline-V3.13.14.tar.gz
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.14/vps-tools-offline-V3.13.14.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.14.tar.gz.sha256
 ```
 
-也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.13/vps-tools-offline-V3.13.13.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.13/vps-tools-offline-V3.13.13.tar.gz.sha256)。
+也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.14/vps-tools-offline-V3.13.14.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.14/vps-tools-offline-V3.13.14.tar.gz.sha256)。
 
 > 加速服务由第三方提供，可用性取决于当地网络；若不可用，请使用下方直连下载后上传的方式。SHA256 用于完整性核验；包和校验文件都来自同一镜像时，不能独立证明来源可信，安全要求较高时应从 GitHub 或其他可信渠道另行获取校验值。校验失败时不要继续安装。
 
@@ -38,29 +38,31 @@ sha256sum -c vps-tools-offline-V3.13.13.tar.gz.sha256
 先在一台可以访问 GitHub 的电脑或跳板机下载：
 
 ```bash
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.13/vps-tools-offline-V3.13.13.tar.gz
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.13/vps-tools-offline-V3.13.13.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.13.tar.gz.sha256
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.14/vps-tools-offline-V3.13.14.tar.gz
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.14/vps-tools-offline-V3.13.14.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.14.tar.gz.sha256
 ```
 
 再通过 `scp`、SFTP 或 WinSCP 将两个文件传到 VPS。Linux/macOS 示例：
 
 ```bash
-scp vps-tools-offline-V3.13.13.tar.gz* root@你的VPS地址:/root/
+scp vps-tools-offline-V3.13.14.tar.gz* root@你的VPS地址:/root/
 ```
 
 方式一直接下载或方式二上传完成后，确认两个文件都在 VPS 的 `/root` 目录，登录 VPS 后离线安装：
 
 ```bash
 cd /root
-sha256sum -c vps-tools-offline-V3.13.13.tar.gz.sha256
-tar -xzf vps-tools-offline-V3.13.13.tar.gz
-cd vps-tools-offline-V3.13.13
+sha256sum -c vps-tools-offline-V3.13.14.tar.gz.sha256
+tar -xzf vps-tools-offline-V3.13.14.tar.gz
+cd vps-tools-offline-V3.13.14
 bash install.sh
 v
 ```
 
 安装阶段不会访问网络。安装包包含完整脚本、内部 SHA256 和独立安装器；不会覆盖其他程序已经占用的 `v` / `V` 命令。安装第三方软件、DDNS、自更新等功能仍需要相应网络连接。
+
+已安装脚本也可在「脚本管理 → 从离线包安装」中直接选择上述 `.tar.gz`，无需先解压。菜单同时兼容旧版平铺包；归档必须含主脚本及其 SHA256，安装前检查语法、版本标记与校验和，拒绝链接或异常路径。替换采用同目录临时文件和原子重命名，失败保留原脚本；已有版本备份到 `/var/lib/vps-tools/versions`。裸 `.sh` 也会检查语法和版本，但没有附带校验和，应自行确认来源可信。安装后退出并重新运行 `v` 加载新版本。
 
 首页更新提示以当前运行的 `APP_VERSION` 为准，按数字分段比较版本；即使断网或后台检查尚未完成，也不会把相同或更旧的缓存版本显示为新版本。新版本使用 `/var/lib/vps-tools/update/latest-version` 缓存，不再读取旧的 `/tmp/.vps_new_version`。
 
@@ -180,6 +182,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 | 修改 SSH 端口 | 自动备份、语法验证、防火墙同步放行 |
 
 **root 用户固定使用 `/root/.ssh/authorized_keys`**，兼容系统预装公钥。
+
+「仅密钥」同时关闭普通密码和 keyboard-interactive 认证（通过兼容指令 `ChallengeResponseAuthentication no`），保留 PAM 的账户及会话功能。升级脚本本身不会改写现有 SSH 策略；已有安装需重新选择一次「仅密钥」才会应用该设置。
 
 ---
 
@@ -563,6 +567,8 @@ SSH、防火墙、DNS、IP 优先级及 IPv6 修改会启动 180 秒防断联保
 
 高风险配置修改会先显示变更计划或逐行差异；配置备份默认保留最近 20 份，可通过环境变量 `VPS_BACKUP_KEEP` 调整。
 
+恢复前会固定所选归档并保留恢复前快照，清理旧备份时跳过正在使用的归档和回滚快照。恢复会先校验 SSH 配置，应用归档中的 UFW、运行中的 firewalld 和本工具托管的 NFT 规则，再重启 SSH 并检查监听端口；任何一步失败立即回滚，成功仍需在 180 秒内确认新连接正常。已运行的 DNS 后端同步重载；sysctl、Caddy、Fail2ban、DDNS 等仅恢复配置文件，需在对应菜单检查后应用。
+
 DNS 设置会自动识别 `systemd-resolved`、NetworkManager、openresolv/resolvconf 或静态 `/etc/resolv.conf`，使用对应后端覆盖并持久化配置；openresolv 会移除 DHCP/网卡自动 DNS，再写入所选 DNS，避免旧服务器地址被继续追加。
 
 ### g. 监控告警中心
@@ -631,7 +637,7 @@ The bilingual reinstall screen offers reboot only after successful preparation, 
 - 支持 Debian 12/13、Ubuntu 22.04/24.04、Alpine 3.20/3.22、Rocky Linux 9
 - 支持自定义 RAW/VHD 镜像直链
 - 使用 [`bin456789/reinstall`](https://github.com/bin456789/reinstall) 官方工具，下载后先执行 Bash 语法检查并显示计算出的 SHA256，便于审计
-- 自动继承当前 SSH 端口；存在公钥时优先将首个公钥写入新系统
+- 自动继承当前 SSH 端口；列出指纹并确认后迁移全部受支持的普通登录公钥（RSA / Ed25519 / ECDSA）。带 `command`、`from`、`restrict` 等授权选项的公钥会明确跳过，避免丢失限制后扩大权限；只有受限或不支持的公钥时取消重装，需先添加自己的普通登录公钥。完全没有公钥时才提示设置新系统 root 密码
 - 拒绝 OpenVZ、LXC、Docker 等容器环境
 - 执行前显示根分区、系统磁盘和虚拟化类型，并要求输入 `ERASE-ALL-DATA`
 
@@ -646,6 +652,7 @@ The bilingual reinstall screen offers reboot only after successful preparation, 
 | 安装 + 设置快捷键 | `/usr/local/bin/vps-tools` + `v` / `V` 软链接 |
 | 从 GitHub 更新 | Manifest / SHA256 + Bash 语法校验、保存旧版本、覆盖并自动重启 |
 | 回滚脚本版本 | 从 `/var/lib/vps-tools/versions` 选择更新前版本恢复 |
+| 从离线包安装 | 支持官方版本目录包及旧平铺包；校验和、语法和版本检查，备份旧版本并原子替换 |
 | 删除本地脚本 | 仅删除指向本脚本的软链接，不影响其他脚本 |
 
 **快捷键设计（V3.0.4+）：**
@@ -759,6 +766,7 @@ tests/smoke.sh
 
 | 版本 | 主要变更 |
 |------|---------|
+| **V3.13.14** | 审计修复：DD 跳过带授权限制的公钥，避免去掉限制后授予完整 root 权限；仅密钥模式同时关闭 keyboard-interactive/PAM 密码通道；配置恢复同步防火墙运行规则并检查 SSH 重启和监听，失败立即回滚，保留策略不再删除当前恢复源及活动快照；菜单离线安装兼容官方目录包，统一校验 SHA256、语法和版本，拒绝链接/异常路径，保存旧版本并原子替换，写入失败或中断不损坏原脚本。新增隔离回归测试并同步离线包 |
 | **V3.13.13** | 主菜单新增「k 内核更新」（CLI `--kernel-menu`），只使用发行版官方软件源：按当前运行的内核系列更新内核（Debian / Ubuntu 内核元包、RHEL 系 `kernel`、Alpine `linux-virt` / `linux-lts`），可切换到 Debian backports / Ubuntu HWE 较新系列，清理旧内核，重启需输入 `REBOOT`。容器、OpenWrt、Arch 不处理；安装前预览软件包与体积并检查磁盘和 `/boot` 空间；安装后核对内核文件、initramfs、模块目录和引导项，不完整时提示不要重启并可移除；重启后报告是否进入新内核。系统安全体检同步提示等待重启生效的新内核 |
 | **V3.13.12** | 安全与诊断新增「15 QEMU Guest Agent」（CLI `--qga-menu`）：识别宿主机 QGA 通道、软件包、进程和服务，解析进程参数与 `/etc/qemu/qemu-ga.conf` 的 RPC 黑白名单，标出宿主机能否以 root 执行命令、读写文件、修改密码、写入 SSH 公钥；卸载时先检查不会连带删除其他软件包，停止进程并卸载软件包，屏蔽 systemd 服务防止通道出现时被拉起，apt 系写入 Pin 阻止重装（含 Ubuntu 26.04 的 `qemu-guest-agent-hwe`）；可一键恢复。配置项是否生效按 qemu-ga 实际支持的选项和版本判断，拿不准时按“未禁用”提示。系统安全体检同步显示 QGA 状态 |
 | **V3.13.11** | 修复 conntrack 表满丢包：NFT 转发和 iptables 本地转发此前从不调整 conntrack，新内核 1GB 内存默认上限仅约 7680，连接一多就 `table full, dropping packet`。BBR 菜单新增「c conntrack 调优」：按内存调大上限（1GB → 131072，只升不降）、established 超时缩短为 2 小时、time_wait 30 秒（只缩不延长），写入 BBR 配置并记录基线、开机预加载 `nf_conntrack`；NFT / iptables 转发规则生效后（以及进入 NFT 菜单时）自动调用。BBR 落地机、线路落地机和未开内核转发的中转机预设也会调整（此前只有中转机 + 内核转发才调整），默认预设在 conntrack 已加载时同样调整；BBR 与 NFT 菜单显示 conntrack 使用率并在接近满载时警告。升级后进入一次 NFT 菜单或在 BBR 菜单选 `c` 即可生效 |

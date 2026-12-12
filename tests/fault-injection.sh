@@ -668,6 +668,7 @@ EOF
 LOCAL_SCRIPT="$TMP/local-script"
 cat > "$LOCAL_SCRIPT" <<'EOF'
 #!/bin/bash
+APP_VERSION="V3.13.14"
 echo offline
 EOF
 chmod 700 "$LOCAL_SCRIPT"
@@ -982,7 +983,8 @@ self_reconcile_tc_after_update >/dev/null \
         'sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAA fido' > "$AUTH_KEYS"
     reinstall_collect_auth_args <<< "y" >/dev/null 2>&1 || { echo "Reinstall rejected confirmed keys" >&2; exit 1; }
     ARGS=" ${REINSTALL_AUTH_ARGS[*]} "
-    case "$ARGS" in *"--ssh-key ssh-rsa "*"--ssh-key ecdsa-sha2-nistp256 "*) ;; *) echo "Reinstall did not pass every key: $ARGS" >&2; exit 1 ;; esac
+    case "$ARGS" in *"--ssh-key ecdsa-sha2-nistp256 "*) ;; *) echo "Reinstall missed the login key: $ARGS" >&2; exit 1 ;; esac
+    case "$ARGS" in *"--ssh-key ssh-rsa "*) echo "Reinstall expanded a restricted key: $ARGS" >&2; exit 1 ;; esac
     case "$ARGS" in *sk-ssh*|*--password*) echo "Reinstall passed an unsupported key or a password: $ARGS" >&2; exit 1 ;; esac
     if reinstall_collect_auth_args <<< "n" >/dev/null 2>&1; then echo "Reinstall continued without key confirmation" >&2; exit 1; fi
 )
