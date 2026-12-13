@@ -59,6 +59,11 @@ sleep() { :; }
     reinstall_debian13_stage() {
         local D="$1"
         printf '%s\n' 'if wget "$confhome/logviewer.html" -O /tmp/web$web_path; then' > "$D/debian.cfg"
+        case "$AT_BAD" in
+            missing) ;;
+            duplicate) printf '%s\n' 'd-i pkgsel/include string other' '# d-i pkgsel/include string xxx' >> "$D/debian.cfg" ;;
+            *) printf '%s\n' '# d-i pkgsel/include string xxx' >> "$D/debian.cfg" ;;
+        esac
         printf 'viewer\n' > "$D/logviewer.html"
         cat > "$D/reinstall.sh" <<'STUB'
 #!/bin/bash
@@ -80,15 +85,17 @@ fi
         nextos_cmdline+=" url=$nextos_ks"
 test "$nextos_cmdline" = ' url=file:///configs/debian.cfg'
 grep -Fq 'cp /configs/logviewer.html' configs/debian.cfg
+grep -Fxq 'd-i pkgsel/include string ca-certificates curl' configs/debian.cfg
 cmp configs/logviewer.html logviewer.html
-test "$*" = 'debian 13 --ssh-port 58585'
+test "$*" = 'debian 13 --ssh-port 58585 --username root'
 echo ok > ../ran
 STUB
         [ "$AT_BAD" != drift ] || printf '        mod_initrd_debian_kali\n' >> "$D/reinstall.sh"
     }
-    AT_BAD=drift
-    ! reinstall_debian13_prepare "$AT_SCRIPT" debian 13 >/dev/null || fail 'accepted changed upstream hooks'
-    [ ! -e "$AT_STAGE/ran" ] && grep -qx original "$AT_SCRIPT" || fail 'incompatible patch reached engine'
+    for AT_BAD in drift missing duplicate; do
+        ! reinstall_debian13_prepare "$AT_SCRIPT" debian 13 >/dev/null || fail "accepted changed upstream hooks: $AT_BAD"
+        [ ! -e "$AT_STAGE/ran" ] && grep -qx original "$AT_SCRIPT" || fail 'incompatible patch reached engine'
+    done
     AT_BAD=none
     reinstall_debian13_prepare "$AT_SCRIPT" debian 13 --ssh-port 58585 >/dev/null
     grep -qx ok "$AT_STAGE/ran" || fail 'local preseed did not reach installer'
