@@ -1767,6 +1767,7 @@ self_reconcile_tc_after_update >/dev/null \
     kfail() { echo "Kernel: $*" >&2; exit 1; }
     KERNEL_BOOT_DIR="$K/boot"; KERNEL_MODULES_DIR="$K/modules"; KERNEL_STATE_FILE="$K/state"
     KERNEL_BACKPORTS_LIST="$K/apt/vps-tools-backports.list"; KERNEL_OS_RELEASE="$K/os-release"
+    KERNEL_ARMBIAN_RELEASE="$K/armbian-release"; KERNEL_ARMBIAN_IMAGE_RELEASE="$K/armbian-image-release"
     KERNEL_GRUB_DEFAULT_FILE="$K/default-grub"; KERNEL_BOOT_ID_FILE="$K/boot_id"; KERNEL_MEMINFO="$K/meminfo"
     KT_RUN=6.1.0-28-cloud-amd64; KT_PM=apt; KT_CONTAINER=0; KT_AVAIL=4000000
     echo boot-1 > "$K/boot_id"
@@ -1868,7 +1869,21 @@ self_reconcile_tc_after_update >/dev/null \
     [[ "$OUTPUT" = *'共用内核'* ]] || kfail "container message: $OUTPUT"
     ! grep -q apt-get "$K/log" || kfail 'container run touched the package manager'
     kernel_audit_line >/dev/null 2>&1 || kfail 'audit must stay silent in a container'
-    KT_CONTAINER=0; KT_PM=opkg
+    # Armbian/ophub board kernels are outside the Debian package stream. Refuse
+    # before apt refresh and explain which board tool should manage the kernel.
+    KT_CONTAINER=0
+    printf 'ID=debian\nVERSION_ID="13"\n' > "$K/os-release"
+    KT_RUN=6.12.112-ophub
+    OUTPUT=$(kernel_update 2>&1) && kfail 'ophub kernel was not refused'
+    [[ "$OUTPUT" = *'Armbian / ophub'* ]] || kfail "ophub message: $OUTPUT"
+    OUTPUT=$(kernel_status_print 2>&1)
+    [[ "$OUTPUT" = *'Armbian / ophub'* ]] || kfail "ophub status: $OUTPUT"
+    KT_RUN=6.12.112-armbian
+    kernel_is_armbian || kfail 'armbian kernel suffix was not detected'
+    KT_RUN=6.12.112-custom
+    kernel_is_armbian && kfail 'unrelated custom kernel was misdetected as Armbian'
+    KT_RUN=6.1.0-28-cloud-amd64
+    KT_PM=opkg
     OUTPUT=$(kernel_update 2>&1) && kfail 'OpenWrt was not refused'
     [[ "$OUTPUT" = *sysupgrade* ]] || kfail "OpenWrt message: $OUTPUT"
     KT_PM=apt

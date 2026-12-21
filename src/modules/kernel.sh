@@ -14,6 +14,8 @@ KERNEL_MODULES_DIR="${KERNEL_MODULES_DIR:-/lib/modules}"
 KERNEL_STATE_FILE="${KERNEL_STATE_FILE:-$VPS_DATA_DIR/kernel-update.state}"
 KERNEL_BACKPORTS_LIST="${KERNEL_BACKPORTS_LIST:-/etc/apt/sources.list.d/vps-tools-backports.list}"
 KERNEL_OS_RELEASE="${KERNEL_OS_RELEASE:-/etc/os-release}"
+KERNEL_ARMBIAN_RELEASE="${KERNEL_ARMBIAN_RELEASE:-/etc/armbian-release}"
+KERNEL_ARMBIAN_IMAGE_RELEASE="${KERNEL_ARMBIAN_IMAGE_RELEASE:-/etc/armbian-image-release}"
 KERNEL_GRUB_DEFAULT_FILE="${KERNEL_GRUB_DEFAULT_FILE:-/etc/default/grub}"
 KERNEL_BOOT_ID_FILE="${KERNEL_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
 KERNEL_MEMINFO="${KERNEL_MEMINFO:-/proc/meminfo}"
@@ -35,6 +37,16 @@ kernel_pkg_manager() {
 }
 
 kernel_is_container() { reinstall_is_container; }
+
+# Armbian and ophub kernels are maintained outside the Debian/Ubuntu kernel
+# package streams. Installing a distribution kernel over them can break the
+# board-specific boot setup, so refuse before refreshing package indexes.
+kernel_is_armbian() {
+    [ -e "$KERNEL_ARMBIAN_RELEASE" ] || [ -e "$KERNEL_ARMBIAN_IMAGE_RELEASE" ] || \
+        grep -Eiq '(^|[[:space:];])armbian([[:space:];]|$)' "$KERNEL_OS_RELEASE" 2>/dev/null || \
+        grep -Eiq '(^|[-+])ophub([-.+]|$)' <(kernel_running_release) 2>/dev/null || \
+        grep -Eiq '(^|[-+])armbian([-.+]|$)' <(kernel_running_release) 2>/dev/null
+}
 
 kernel_os_field() {
     sed -n "s/^$1=//p" "$KERNEL_OS_RELEASE" 2>/dev/null | sed -n '1p' | tr -d "\"'"
@@ -59,6 +71,12 @@ kernel_guard() {
     if kernel_is_container; then
         error "当前是容器（LXC / OpenVZ / Docker），与宿主机共用内核，无法在机器内更新内核"
         ui_hint "需要新内核请联系服务商，或更换 KVM 机型"
+        return 1
+    fi
+    if kernel_is_armbian; then
+        error "检测到 Armbian / ophub 内核：$(kernel_running_release)"
+        ui_hint "此内核由 Armbian 或 ophub 管理，不属于 Debian 官方内核软件包"
+        ui_hint "请使用 armbian-config、armbian-update 或 ophub 的升级工具管理内核"
         return 1
     fi
     case "$(kernel_pkg_manager)" in
@@ -1101,6 +1119,13 @@ kernel_status_print() {
     echo -e "  运行内核   : ${BOLD}${RUN}${NC}  ${DIM}$(uname -m)${NC}"
     if kernel_is_container; then
         echo -e "  环境       : ${YELLOW}容器（与宿主机共用内核，无法在机器内更新）${NC}"
+        return 0
+    fi
+    if kernel_is_armbian; then
+        echo -e "  内核来源   : ${YELLOW}Armbian / ophub（由板卡工具管理）${NC}"
+        ui_hint "本工具不会安装或删除 Debian 内核包，避免覆盖板卡专用引导配置"
+        AVAIL=$(kernel_fs_avail_kb "$KERNEL_BOOT_DIR")
+        case "$AVAIL" in ''|*[!0-9]*) ;; *) echo -e "  /boot 可用 : ${BOLD}$((AVAIL / 1024)) MB${NC}" ;; esac
         return 0
     fi
     case "$PM" in
