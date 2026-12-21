@@ -63,15 +63,14 @@ case "$PHASE" in
         [[ "$OUTPUT" = *'已启动到新内核'* ]] || fail 'the successful switch was not reported'
         kernel_audit_line || fail 'audit still reports a pending kernel'
         if [ "$(kernel_os_field ID)" = ubuntu ]; then
-            # The release metapackages still depend on the old kernel; it only becomes removable
-            # once they are gone.
+            # Capture dependencies before cleanup. A removed metapackage must not hide a regression.
+            HELD=$(kernel_apt_meta_releases)
             OUTPUT=$(kernel_cleanup <<< y 2>&1) || fail "cleanup failed: $OUTPUT"
             printf '%s\n' "$OUTPUT"
-            # Ubuntu archives can update the release metapackage to depend only
-            # on the newly installed kernel. Preserve the old one when it is
-            # still referenced, and allow cleanup when it is no longer held.
-            if printf '%s\n' "$(kernel_apt_meta_releases)" | grep -qFx "$PREVIOUS"; then
-                printf '%s\n' "$(kernel_installed_list)" | grep -q "^$PREVIOUS " || fail 'kernel held by the release metapackage was removed'
+            if grep -Fxq -- "$PREVIOUS" <<< "$HELD"; then
+                LIST=$(kernel_installed_list)
+                awk -v prev="$PREVIOUS" '$1 == prev {found=1} END {exit !found}' <<< "$LIST" \
+                    || fail "held kernel $PREVIOUS was removed; installed: $LIST"
             fi
             NAMES=()
             for NAME in linux-virtual linux-image-virtual linux-headers-virtual linux-generic linux-image-generic linux-headers-generic; do
