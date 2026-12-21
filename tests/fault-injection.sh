@@ -1882,6 +1882,30 @@ self_reconcile_tc_after_update >/dev/null \
     kernel_is_armbian || kfail 'armbian kernel suffix was not detected'
     KT_RUN=6.12.112-custom
     kernel_is_armbian && kfail 'unrelated custom kernel was misdetected as Armbian'
+    # ophub stable 6.12 lookup accepts only exact 6.12.N kernel assets and the
+    # safe updater pins the selected version, keeps a backup, and never reboots.
+    KT_RUN=6.12.112-ophub
+    curl() {
+        case "$*" in
+            *ophub/kernel/releases*) printf '%s' '{"assets":[{"name":"6.12.121.tar.gz"},{"name":"6.12.123.tar.gz"},{"name":"6.18.7.tar.gz"},{"name":"deb-6.12.124.tar.gz"}]}' ;;
+            *) return 1 ;;
+        esac
+    }
+    armbian-update() {
+        [ "$1" = -u ] && [ "$2" = stable ] && [ "$3" = -k ] && [ "$4" = 6.12.123 ] &&
+            [ "$5" = -b ] && [ "$6" = yes ] && [ "$7" = -d ] && [ "$8" = deb ] || return 1
+        echo kernel > "$K/boot/vmlinuz-6.12.123-ophub"
+        echo initrd > "$K/boot/initrd.img-6.12.123-ophub"
+        mkdir -p "$K/modules/6.12.123-ophub"
+        echo 'linux /vmlinuz-6.12.123-ophub root=/dev/vda1' >> "$K/boot/grub/grub.cfg"
+    }
+    [ "$(kernel_ophub_latest_612)" = 6.12.123 ] || kfail 'ophub latest 6.12 parsing failed'
+    [ "$(kernel_ophub_current_612)" = 6.12.112 ] || kfail 'ophub current 6.12 parsing failed'
+    OUTPUT=$(kernel_ophub_update <<< n 2>&1) || kfail "ophub update check failed: $OUTPUT"
+    [[ "$OUTPUT" = *'已取消'* ]] || kfail "ophub update cancellation was not reported: $OUTPUT"
+    OUTPUT=$(kernel_ophub_update <<< y 2>&1) || kfail "ophub update failed: $OUTPUT"
+    grep -q 'armbian-update -u stable -k 6.12.123 -b yes -d deb' <<< "$OUTPUT" || kfail 'ophub upgrade preview missing pinned command'
+    [ "$(kernel_state_get expected)" = 6.12.123-ophub ] || kfail 'ophub upgrade state not recorded'
     KT_RUN=6.1.0-28-cloud-amd64
     KT_PM=opkg
     OUTPUT=$(kernel_update 2>&1) && kfail 'OpenWrt was not refused'
