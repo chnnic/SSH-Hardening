@@ -1872,7 +1872,7 @@ self_reconcile_tc_after_update >/dev/null \
     # Armbian/ophub board kernels are outside the Debian package stream. Refuse
     # before apt refresh and explain which board tool should manage the kernel.
     KT_CONTAINER=0
-    printf 'ID=debian\nVERSION_ID="13"\n' > "$K/os-release"
+    printf 'ID=debian\nVERSION_ID="13"\nVERSION_CODENAME=bookworm\n' > "$K/os-release"
     KT_RUN=6.12.112-ophub
     OUTPUT=$(kernel_update 2>&1) && kfail 'ophub kernel was not refused'
     [[ "$OUTPUT" = *'Armbian / ophub'* ]] || kfail "ophub message: $OUTPUT"
