@@ -593,7 +593,7 @@ DNS 设置会自动识别 `systemd-resolved`、NetworkManager、openresolv/resol
 
 ### k. Linux 内核更新
 
-只使用发行版官方软件源，不接入 XanMod、ELRepo 等第三方内核。CLI：`--kernel-menu`。
+普通发行版使用官方软件源。ophub 板卡有独立的升级入口。CLI：`--kernel-menu`。
 
 | 功能 | 说明 |
 |------|------|
@@ -610,7 +610,14 @@ DNS 设置会自动识别 `systemd-resolved`、NetworkManager、openresolv/resol
 - **安装后核对**：内核文件、initramfs、模块目录和引导配置（GRUB / BLS / extlinux）里的启动项。不完整时提示不要重启，Debian / Ubuntu 可当场移除没装完整的内核包。
 - **重启后**：再次进入菜单会报告是否已经进入新内核；重启后仍是旧内核时提示检查引导默认项。
 - **回退**：Debian / Ubuntu / RHEL 系保留旧内核，新内核起不来时在服务商面板的 VNC 控制台从引导菜单选旧内核。Alpine 每个系列只保留一个内核，没有可回退的旧内核，升级前会说明。
-- **Armbian / ophub**：检测到 `armbian-release`、`armbian-image-release` 或 `*-ophub` / `*-armbian` 内核时，不刷新 Debian APT，也不安装 Debian 内核。菜单会检查 `ophub/kernel` 的 `kernel_stable` 最新 `6.12.N.tar.gz`，只接受 6.12 系列，确认后固定执行 `armbian-update -u stable -k 版本 -b yes -d deb`。升级前必须确认 VNC 可用，工具会自动备份当前内核，升级后检查内核文件、initramfs、模块目录和引导项，不自动重启。检查失败或启动异常时请使用 `armbian-update -s` 或 VNC 引导菜单回滚。
+
+#### ophub 6.12 板卡升级
+
+运行 `6.12.x-ophub` 时，进入 **k → 5** 查询 [ophub/kernel stable](https://github.com/ophub/kernel/releases/tag/kernel_stable) 的最新 6.12 补丁版本。查询需要联网。只有 `/etc/ophub-release` 指向 ophub/kernel stable，且本机板卡引导文件和可用空间检查通过后，才会显示升级预览。回车默认取消。其他 Armbian 内核继续由板卡配套工具管理。
+
+确认后，脚本在独立目录中运行本机 [armbian-update](https://github.com/ophub/amlogic-s9xxx-armbian/blob/main/build-armbian/armbian-files/common-files/usr/sbin/armbian-update) 的临时副本，去掉末尾的自动重启，固定仓库、stable 分支和目标版本，要求备份并优先使用 deb 包。无法识别工具的重启方式时停止。原工具文件保持不变。
+
+升级前请准备可启动的救援介质。升级后会核对 `/ddbr/backup` 中的备份和校验文件，以及内核映像、uInitrd、模块、设备树和板卡引导配置。核验通过后可选 **4** 并输入 `REBOOT`。核验失败时内核菜单会阻止重启，请先检查引导文件和备份，按 [ophub 救援说明](https://github.com/ophub/amlogic-s9xxx-armbian/tree/main/documents) 处理。
 
 ---
 
@@ -770,7 +777,7 @@ tests/smoke.sh
 
 | 版本 | 主要变更 |
 |------|---------|
-| **V3.13.18** | Armbian/ophub 内核页新增 ophub/kernel stable 最新 6.12 检查。确认后调用 `armbian-update`，固定目标版本、自动备份当前内核、检查引导文件，升级后由用户确认 VNC 可用再手动重启。 |
+| **V3.13.18** | Armbian/ophub 内核页新增 ophub/kernel stable 最新 6.12 检查。确认后调用 `armbian-update`，固定目标版本、自动备份当前内核、检查引导文件，核验备份和板卡引导文件后由用户手动重启。 |
 | **V3.13.17** | Armbian/ophub 内核会被识别为板卡专用内核。脚本不再刷新 APT 或安装 Debian 内核，提示使用 Armbian/ophub 官方工具管理，避免覆盖专用引导配置。 |
 | **V3.13.16** | Debian 13 DD 重装默认使用 root，避免将菜单输入误作用户名。新系统自动安装 ca-certificates 和 curl。更新离线包。 |
 | **V3.13.15** | Debian 13 DD 重装提前下载并校验同一版本的重装工具与辅助文件，将 debian.cfg 和安装日志页面写入 initrd 并回读核验，避免重启后因无法访问 GitHub 而退回手动安装。更新离线包。 |

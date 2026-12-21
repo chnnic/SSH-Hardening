@@ -1,7 +1,7 @@
 # ══════════════════════════════════════════════════════════
 #  Linux 内核更新
 # ══════════════════════════════════════════════════════════
-# 只使用发行版官方软件源：
+# 通用内核使用发行版官方软件源，ophub stable 6.12 走独立的板卡升级流程。
 #   Debian / Ubuntu  内核元包（跟随当前运行的内核系列），可切换到 backports / HWE 较新系列
 #   RHEL 系          dnf / yum 的 kernel 软件包
 #   Alpine           linux-virt / linux-lts
@@ -16,7 +16,10 @@ KERNEL_BACKPORTS_LIST="${KERNEL_BACKPORTS_LIST:-/etc/apt/sources.list.d/vps-tool
 KERNEL_OS_RELEASE="${KERNEL_OS_RELEASE:-/etc/os-release}"
 KERNEL_ARMBIAN_RELEASE="${KERNEL_ARMBIAN_RELEASE:-/etc/armbian-release}"
 KERNEL_ARMBIAN_IMAGE_RELEASE="${KERNEL_ARMBIAN_IMAGE_RELEASE:-/etc/armbian-image-release}"
-KERNEL_OPHUB_API_URL="${KERNEL_OPHUB_API_URL:-https://api.github.com/repos/ophub/kernel/releases/tags/kernel_stable}"
+KERNEL_OPHUB_API_URL="https://api.github.com/repos/ophub/kernel/releases/tags/kernel_stable"
+KERNEL_OPHUB_RELEASE=/etc/ophub-release
+KERNEL_OPHUB_TOOL=/usr/sbin/armbian-update
+KERNEL_OPHUB_BACKUP=/ddbr/backup
 KERNEL_GRUB_DEFAULT_FILE="${KERNEL_GRUB_DEFAULT_FILE:-/etc/default/grub}"
 KERNEL_BOOT_ID_FILE="${KERNEL_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
 KERNEL_MEMINFO="${KERNEL_MEMINFO:-/proc/meminfo}"
@@ -43,7 +46,7 @@ kernel_is_container() { reinstall_is_container; }
 # package streams. Installing a distribution kernel over them can break the
 # board-specific boot setup, so refuse before refreshing package indexes.
 kernel_is_armbian() {
-    [ -e "$KERNEL_ARMBIAN_RELEASE" ] || [ -e "$KERNEL_ARMBIAN_IMAGE_RELEASE" ] || \
+    [ -e "$KERNEL_OPHUB_RELEASE" ] || [ -e "$KERNEL_ARMBIAN_RELEASE" ] || [ -e "$KERNEL_ARMBIAN_IMAGE_RELEASE" ] || \
         grep -Eiq '(^|[[:space:];])armbian([[:space:];]|$)' "$KERNEL_OS_RELEASE" 2>/dev/null || \
         grep -Eiq '(^|[-+])ophub([-.+]|$)' <(kernel_running_release) 2>/dev/null || \
         grep -Eiq '(^|[-+])armbian([-.+]|$)' <(kernel_running_release) 2>/dev/null
@@ -56,15 +59,13 @@ kernel_is_armbian() {
 kernel_ophub_latest_612() {
     local JSON NAME VERSION LATEST=0
     command -v curl >/dev/null 2>&1 || return 1
-    JSON=$(curl -fsSL --connect-timeout 8 --max-time 20 \
+    JSON=$(curl -q -fsSL --proto '=https' --connect-timeout 8 --max-time 20 \
         -H 'Accept: application/vnd.github+json' \
         -H 'User-Agent: VPS-Tools-ophub-check' "$KERNEL_OPHUB_API_URL" 2>/dev/null) || return 1
     while IFS= read -r NAME; do
         VERSION=${NAME#6.12.}
         VERSION=${VERSION%.tar.gz}
-        case "$VERSION" in
-            ''|*[!0-9]*) continue ;;
-        esac
+        [[ "$VERSION" =~ ^[1-9][0-9]{0,5}$ ]] || continue
         [ "$VERSION" -gt "$LATEST" ] && LATEST=$VERSION
     done < <(printf '%s' "$JSON" | grep -oE '"name"[[:space:]]*:[[:space:]]*"6\.12\.[0-9]+\.tar\.gz"' \
         | sed -E 's/.*"(6\.12\.[0-9]+\.tar\.gz)"/\1/')
@@ -77,82 +78,145 @@ kernel_ophub_current_612() {
     RUN=$(kernel_running_release)
     VERSION=${RUN#6.12.}
     VERSION=${VERSION%%[-+]*}
-    case "$RUN" in 6.12.*) ;; *) return 1 ;; esac
-    case "$VERSION" in ''|*[!0-9]*) return 1 ;; esac
+    [[ "$RUN" =~ ^6\.12\.(0|[1-9][0-9]{0,5})-ophub$ ]] || return 1
     echo "6.12.${VERSION}"
 }
 
-# Find the installed module directory for a requested ophub version.  ophub
-# appends a build signature such as -ophub to uname -r, so the exact directory
-# name cannot be hard-coded.
-kernel_ophub_installed_release() {
-    local VERSION="$1" DIR REL
-    for DIR in "$KERNEL_MODULES_DIR/6.12.${VERSION}-"*; do
-        [ -d "$DIR" ] || continue
-        REL=${DIR##*/}
-        echo "$REL"
-        return 0
-    done
-    return 1
+# 只读取配置字段，不在当前 shell 中执行板卡配置。
+kernel_ophub_field() {
+    sed -n "s/^$1=//p" "$KERNEL_OPHUB_RELEASE" 2>/dev/null | tr -d "\"'"
 }
 
+# 上游工具优先使用工作目录里的本地安装包，且成功后直接 reboot。
+# 在空目录运行本机工具的临时副本，只接受能明确去掉末尾重启的版本。
+kernel_ophub_prepare() {
+    [ -x "$KERNEL_OPHUB_TOOL" ] && [ -f "$KERNEL_OPHUB_TOOL" ] || return 1
+    awk '
+        NR == 1 && !/^#!\/bin\/bash/ {bad=1}
+        /^[[:space:]]*#/ {print; next}
+        count && !/^[[:space:]]*(fi)?[[:space:]]*$/ {bad=1}
+        /^[[:space:]]*reboot[[:space:]]*$/ {count++; print "    exit 0"; next}
+        /Kernel update completed successfully[.] Rebooting the system[.][.][.]"$/ && /^[[:space:]]*echo / {next}
+        /(^|[^[:alnum:]_])(reboot|shutdown|poweroff|halt|telinit|kexec|init[[:space:]]+6)([^[:alnum:]_]|$)/ {bad=1}
+        /(^|[[:space:]])backup_kernel[[:space:]]*$/ {backup=1}
+        /^[[:space:]]*check_kernel[[:space:]]*$/ {check=1}
+        {print}
+        END {if (bad || count != 1 || !backup || !check) exit 1}
+    ' "$KERNEL_OPHUB_TOOL" > "$1" && bash -n "$1"
+}
+
+kernel_ophub_boot_check() {
+    local REL="$1" BOOT="$KERNEL_BOOT_DIR" IMAGE=zImage CFG DTB PLATFORM
+    [ -s "$BOOT/vmlinuz-$REL" ] || echo "E:缺少内核文件 vmlinuz-$REL"
+    [ -s "$KERNEL_MODULES_DIR/$REL/modules.dep" ] || echo "E:缺少 $REL 的模块依赖文件"
+    PLATFORM=$(kernel_ophub_field PLATFORM)
+    case "$PLATFORM" in
+        amlogic) ;;
+        rockchip|allwinner) IMAGE=Image ;;
+        *) echo "E:无法确认板卡平台"; return 0 ;;
+    esac
+    cmp -s "$BOOT/$IMAGE" "$BOOT/vmlinuz-$REL" || echo "E:$IMAGE 未指向目标内核"
+    if ! cmp -s "$BOOT/uInitrd" "$BOOT/uInitrd-$REL" && ! cmp -s "$BOOT/uInitrd" "$BOOT/initrd.img-$REL"; then
+        echo "E:uInitrd 与目标内核不匹配"
+    fi
+    [ -s "$BOOT/uInitrd" ] || echo "E:缺少 uInitrd"
+    CFG=$(kernel_ophub_field BOOT_CONF)
+    case "$CFG" in
+        extlinux.conf) CFG=extlinux/extlinux.conf ;;
+        uEnv.txt|armbianEnv.txt|extlinux/extlinux.conf) ;;
+        *) echo "E:无法确认板卡引导配置"; return 0 ;;
+    esac
+    DTB=$(kernel_ophub_field FDTFILE)
+    if ! [[ "$DTB" =~ ^[[:alnum:]_.+-]+\.dtb$ ]] || ! grep -Fq -- "$DTB" "$BOOT/$CFG" 2>/dev/null ||
+        [ ! -s "$BOOT/dtb/$PLATFORM/$DTB" ]; then
+        echo "E:板卡设备树或引导配置不完整"
+    fi
+    return 0
+}
+
+kernel_ophub_install() (
+    local CURRENT="$1" LATEST="$2" NEWREL="$2-ophub" WORK BACKUP CHECK
+    exec 9<"$KERNEL_BOOT_DIR" || return 1
+    flock -n 9 || { error "无法取得升级锁，请检查 flock 和其他升级任务"; return 1; }
+    [ ! -e "$KERNEL_STATE_FILE" ] && [ ! -d "$KERNEL_MODULES_DIR/$NEWREL" ] || return 1
+    BACKUP="$KERNEL_OPHUB_BACKUP/$CURRENT"
+    WORK=$(mktemp -d /tmp/vps-ophub.XXXXXXXX) || return 1
+    trap 'rm -f "$WORK/armbian-update"; rmdir "$WORK" 2>/dev/null || true' EXIT
+    cd "$WORK" || return 1
+    kernel_ophub_prepare "$WORK/armbian-update" || {
+        error "本机 armbian-update 缺失或无法安全禁用自动重启，未执行升级"
+        return 1
+    }
+    # 在调用前记录未验证状态，避免升级中断后仍从菜单发起重启。
+    kernel_state_write "$NEWREL" "$CURRENT-ophub" unverified || { error "无法记录内核升级状态"; return 1; }
+    if ! bash "$WORK/armbian-update" -u stable -k "$LATEST" -b yes -d deb -r ophub/kernel </dev/null; then
+        error "armbian-update 升级失败"
+        return 1
+    fi
+    [ -s "$BACKUP/boot-$CURRENT-ophub.tar.gz" ] && [ -s "$BACKUP/modules-$CURRENT-ophub.tar.gz" ] &&
+        [ -s "$BACKUP/dtb-$(kernel_ophub_field PLATFORM)-$CURRENT-ophub.tar.gz" ] &&
+        (cd "$BACKUP" && sha256sum -c sha256sums) || {
+        error "未找到完整的旧内核备份 $BACKUP"; return 1
+    }
+    CHECK=$(kernel_boot_check "$NEWREL") || return 1
+    [ -z "$CHECK" ] || { error "$CHECK"; return 1; }
+    kernel_state_write "$NEWREL" "$CURRENT-ophub" || return 1
+    info "新内核 $NEWREL 已安装，旧内核备份在 $BACKUP"
+    ui_hint "请确认救援介质可用，再从菜单选择 4 并输入 REBOOT"
+)
+
 kernel_ophub_update() {
-    local CURRENT LATEST NEWREL CHECK ERRS WARNS
-    kernel_is_armbian || { error "当前不是 Armbian / ophub 内核，已停止"; return 1; }
-    command -v armbian-update >/dev/null 2>&1 || {
-        error "没有找到 armbian-update，无法安全升级 ophub 内核"
-        ui_hint "请先安装 Armbian 官方更新工具，或使用 armbian-config 管理内核"
+    local CURRENT LATEST TAGS REPO AVAIL DIR CHECK
+    if kernel_is_container; then
+        error "当前是容器，不能在容器内升级宿主机的 ophub 内核"
         return 1
-    }
-    CURRENT=$(kernel_ophub_current_612) || {
-        error "当前内核不是 6.12 系列：$(kernel_running_release)"
-        ui_hint "本功能只检查并升级 ophub/kernel 的 stable 6.12 系列"
-        return 1
-    }
+    fi
+    CURRENT=$(kernel_ophub_current_612) || { error "仅支持正在运行的 6.12.x-ophub 内核"; return 1; }
     info "正在查询 ophub/kernel 的 stable 6.12 最新版本..."
     LATEST=$(kernel_ophub_latest_612) || {
-        error "无法查询 ophub/kernel 最新 6.12 版本"
-        ui_hint "请检查网络、DNS 或 GitHub API 可达性；本次没有执行升级"
+        error "无法查询 ophub/kernel 最新 6.12 版本，请检查 curl、网络和 GitHub API"
         return 1
     }
+    info "当前运行 $CURRENT-ophub，stable 6.12 最新版本 $LATEST"
     if [ "$CURRENT" = "$LATEST" ]; then
-        info "当前内核 ${CURRENT}-ophub 已是最新"
+        info "当前内核已是最新"
         return 0
     fi
     if [ "${CURRENT#6.12.}" -gt "${LATEST#6.12.}" ]; then
-        warn "当前内核 ${CURRENT} 高于 stable 查询结果 ${LATEST}，不会降级"
+        warn "当前内核高于 stable 查询结果，不会降级"
         return 0
     fi
+    [ -r "$KERNEL_OPHUB_RELEASE" ] || { error "缺少 /etc/ophub-release，仅显示查询结果"; return 1; }
+    TAGS=$(kernel_ophub_field KERNEL_TAGS)
+    [ -n "$TAGS" ] || TAGS=$(kernel_ophub_field KERNEL_BRANCH)
+    REPO=$(kernel_ophub_field KERNEL_REPO)
+    if [ "${TAGS#kernel_}" != stable ] || [ "${REPO#https://github.com/}" != ophub/kernel ]; then
+        error "无法确认本机使用 ophub/kernel stable，已停止，避免覆盖专用内核"
+        return 1
+    fi
+    if [ -e "$KERNEL_STATE_FILE" ] || [ -d "$KERNEL_MODULES_DIR/$LATEST-ophub" ]; then
+        error "已有待核对的升级记录或目标内核，请先检查上次安装结果"
+        return 1
+    fi
+    CHECK=$(kernel_boot_check "$CURRENT-ophub") || return 1
+    [ -z "$CHECK" ] || { error "当前板卡引导文件无法核验，已停止升级。$CHECK"; return 1; }
+    for DIR in / "$KERNEL_BOOT_DIR"; do
+        AVAIL=$(kernel_fs_avail_kb "$DIR")
+        [[ "$AVAIL" =~ ^[0-9]+$ ]] || { error "无法确认 $DIR 可用空间"; return 1; }
+    done
+    kernel_space_check 262144 1048576 || return 1
+    kernel_low_memory_warn
     confirm_change_preview "安全升级 Armbian / ophub 内核" \
-        "当前运行：${CURRENT}-ophub（升级前保持不变）" \
-        "目标版本：${LATEST}（ophub/kernel stable 6.12）" \
-        "执行：armbian-update -u stable -k ${LATEST} -b yes -d deb" \
-        "自动备份当前内核，升级失败时保留旧内核用于 VNC 回滚" \
-        "升级完成后不会自动重启，请确认 VNC 可用后从菜单选择重启" || { warn "已取消"; return 0; }
-
-    if ! armbian-update -u stable -k "$LATEST" -b yes -d deb; then
-        error "armbian-update 升级失败；当前内核仍为 $(kernel_running_release)，没有自动重启"
-        audit_action "ophub 内核 ${LATEST} 升级" FAILED
+        "当前运行 $CURRENT-ophub → 目标 $LATEST-ophub（stable 6.12）" \
+        "执行 armbian-update -u stable -k $LATEST -b yes -d deb -r ophub/kernel" \
+        "由板卡工具备份旧内核并替换引导文件，请确认已准备好救援介质" \
+        "使用关闭末尾自动重启的临时副本，升级后请从菜单手动重启" || { warn "已取消"; return 0; }
+    if ! kernel_ophub_install "$CURRENT" "$LATEST"; then
+        error "升级未完成或无法验证，请勿重启。请核对 /boot 和 $KERNEL_OPHUB_BACKUP 下的备份"
+        audit_action "ophub 内核 $LATEST 升级" FAILED
         return 1
     fi
-    NEWREL=$(kernel_ophub_installed_release "${LATEST#6.12.}" || true)
-    if [ -z "$NEWREL" ]; then
-        error "升级命令已返回成功，但没有找到 ${LATEST} 的模块目录"
-        ui_hint "请先不要重启，使用 armbian-update 或 VNC 控制台确认安装结果"
-        audit_action "ophub 内核 ${LATEST} 升级：无法验证" FAILED
-        return 1
-    fi
-    CHECK=$(kernel_boot_check "$NEWREL")
-    ERRS=$(printf '%s\n' "$CHECK" | grep '^E:' || true)
-    WARNS=$(printf '%s\n' "$CHECK" | grep '^W:' || true)
-    if [ -n "$ERRS" ]; then
-        kernel_report_broken "$NEWREL" "$ERRS"
-        ui_hint "请使用 armbian-update -s 或 VNC 引导菜单恢复旧内核，不要重启"
-        return 1
-    fi
-    kernel_finish_install "$NEWREL" "$WARNS"
-    audit_action "ophub 内核 ${NEWREL} 升级" SUCCESS
-    return 0
+    audit_action "ophub 内核 $LATEST 升级" SUCCESS
 }
 
 kernel_os_field() {
@@ -244,6 +308,10 @@ kernel_grub_default() {
 kernel_boot_check() {
     local REL="$1" RUN IMG="" CFG HAVE_CFG=0 FOUND=0 DEF GRUB_DEF
     RUN=$(kernel_running_release)
+    if [[ "$REL" == 6.12.*-ophub ]]; then
+        kernel_ophub_boot_check "$REL"
+        return
+    fi
     IMG=$(kernel_image_path "$REL") || echo "E:缺少内核文件 ${KERNEL_BOOT_DIR}/vmlinuz-${REL}"
     if ! kernel_initrd_path "$REL" >/dev/null && kernel_initrd_path "$RUN" >/dev/null; then
         echo "E:缺少 initramfs（当前内核有，新内核的没有生成）"
@@ -465,7 +533,7 @@ kernel_state_write() {
     DIR=$(dirname "$KERNEL_STATE_FILE")
     mkdir -p "$DIR" 2>/dev/null || return 1
     TMP_FILE=$(mktemp "$DIR/.kernel-state.XXXXXX") || return 1
-    if printf 'expected=%s\nprevious=%s\nboot_id=%s\ntime=%s\n' "$1" "$2" \
+    if printf 'expected=%s\nprevious=%s\nverification=%s\nboot_id=%s\ntime=%s\n' "$1" "$2" "${3:-verified}" \
         "$(cat "$KERNEL_BOOT_ID_FILE" 2>/dev/null)" "$(date '+%Y-%m-%d %H:%M:%S')" > "$TMP_FILE" \
         && mv -f "$TMP_FILE" "$KERNEL_STATE_FILE"; then
         return 0
@@ -487,14 +555,26 @@ kernel_state_report() {
     SAVED_BOOT=$(kernel_state_get boot_id)
     BOOT=$(cat "$KERNEL_BOOT_ID_FILE" 2>/dev/null)
     RUN=$(kernel_running_release)
+    if [ "$(kernel_state_get verification)" = unverified ] && [ "$RUN" != "$EXPECTED" ]; then
+        error "上次 ophub 升级未通过核验，请勿重启。请先核对板卡引导文件与备份"
+        return 0
+    fi
     [ -n "$EXPECTED" ] || { rm -f "$KERNEL_STATE_FILE"; return 0; }
     if [ "$RUN" = "$EXPECTED" ]; then
         info "已启动到新内核 ${EXPECTED} ✓"
-        [ -z "$PREVIOUS" ] || [ "$PREVIOUS" = "$EXPECTED" ] || ui_hint "上一个内核 ${PREVIOUS} 仍保留，确认运行正常后可在「清理旧内核」中删除"
+        if [[ "$EXPECTED" == *-ophub ]]; then
+            ui_hint "请核对板卡功能，旧内核备份目录为 $KERNEL_OPHUB_BACKUP"
+        else
+            [ -z "$PREVIOUS" ] || [ "$PREVIOUS" = "$EXPECTED" ] || ui_hint "上一个内核 ${PREVIOUS} 仍保留，确认运行正常后可在「清理旧内核」中删除"
+        fi
         rm -f "$KERNEL_STATE_FILE"
     elif [ -n "$BOOT" ] && [ -n "$SAVED_BOOT" ] && [ "$BOOT" != "$SAVED_BOOT" ]; then
         warn "系统已重启，但仍在运行 ${RUN}，没有进入新内核 ${EXPECTED}"
-        ui_hint "请检查引导默认项（GRUB_DEFAULT），或服务商是否在宿主机直接引导内核"
+        if [[ "$EXPECTED" == *-ophub ]]; then
+            ui_hint "请检查板卡启动介质、引导配置与 $KERNEL_OPHUB_BACKUP 下的备份"
+        else
+            ui_hint "请检查引导默认项（GRUB_DEFAULT），或服务商是否在宿主机直接引导内核"
+        fi
         rm -f "$KERNEL_STATE_FILE"
     else
         ui_hint "新内核 ${EXPECTED} 已安装，等待重启生效"
@@ -504,9 +584,23 @@ kernel_state_report() {
 }
 
 kernel_reboot_prompt() {
-    local CONFIRM RUN PENDING
+    local CONFIRM RUN PENDING CHECK
     RUN=$(kernel_running_release)
-    PENDING=$(kernel_pending_release)
+    if [ "$(kernel_state_get verification)" = unverified ]; then
+        error "上次 ophub 升级未通过核验，已阻止重启。请先核对引导文件与备份"
+        return 1
+    fi
+    if kernel_is_armbian; then
+        PENDING=$(kernel_state_get expected || true)
+        if [[ "$PENDING" == *-ophub ]]; then
+            CHECK=$(kernel_boot_check "$PENDING") || return 1
+            [ -z "$CHECK" ] || { error "无法核验板卡引导文件，已阻止重启。$CHECK"; return 1; }
+            warn "将切换到 $PENDING，请确认板卡救援介质可用"
+        fi
+        PENDING=""
+    else
+        PENDING=$(kernel_pending_release)
+    fi
     echo ""
     if [ -n "$PENDING" ]; then
         warn "重启会断开 SSH，并切换到新内核 ${PENDING}；起不来时，需要到服务商面板的 VNC 控制台，在引导菜单里改用旧内核 ${RUN}"
@@ -1233,7 +1327,7 @@ kernel_status_print() {
         ui_hint "本工具不会安装或删除 Debian 内核包，避免覆盖板卡专用引导配置"
         case "$(kernel_ophub_current_612 2>/dev/null || true)" in
             6.12.*) ui_hint "菜单 5 可检查 ophub/kernel stable 的最新 6.12，并在确认后安全升级" ;;
-            *) ui_hint "菜单 5 仅支持检查和升级 ophub/kernel stable 6.12 系列" ;;
+            *) ui_hint "请使用板卡配套工具管理当前内核" ;;
         esac
         AVAIL=$(kernel_fs_avail_kb "$KERNEL_BOOT_DIR")
         case "$AVAIL" in ''|*[!0-9]*) ;; *) echo -e "  /boot 可用 : ${BOLD}$((AVAIL / 1024)) MB${NC}" ;; esac
@@ -1291,22 +1385,31 @@ kernel_audit_line() {
 }
 
 kernel_menu() {
+    local CH MAX_CH
     while true; do
         print_header "Linux 内核更新"
         kernel_state_report
         kernel_status_print
         echo ""
-        ui_hint "只使用发行版官方软件源。内核装坏会导致无法开机，操作前请确认服务商面板的 VNC 控制台可用"
-        echo ""
-        menu_item "1" "检查并更新内核" "$GREEN"
-        menu_item "2" "切换到较新的内核系列  ${DIM}Debian backports / Ubuntu HWE${NC}" "$YELLOW"
-        menu_item "3" "清理旧内核" "$YELLOW"
-        menu_item "4" "重启系统" "$RED"
-        if kernel_is_armbian; then
-            menu_item "5" "检查并安全升级 ophub 6.12 内核" "$GREEN"
+        MAX_CH=0-4
+        if kernel_is_armbian && ! kernel_is_container; then
+            ui_hint "操作前请确认已准备好板卡救援介质"
+            MAX_CH="0 / 4"
+            menu_item "4" "重启系统" "$RED"
+            if kernel_ophub_current_612 >/dev/null; then
+                MAX_CH="0 / 4 / 5"
+                menu_item "5" "检查并安全升级 ophub 6.12 内核" "$GREEN"
+            fi
+        else
+            ui_hint "只使用发行版官方软件源。内核装坏会导致无法开机，操作前请确认服务商面板的 VNC 控制台可用"
+            echo ""
+            menu_item "1" "检查并更新内核" "$GREEN"
+            menu_item "2" "切换到较新的内核系列  ${DIM}Debian backports / Ubuntu HWE${NC}" "$YELLOW"
+            menu_item "3" "清理旧内核" "$YELLOW"
+            menu_item "4" "重启系统" "$RED"
         fi
         menu_pair "0" "返回上级" "00" "退出脚本" "$RED" "$RED"
-        menu_read CH '选择操作 [0-5]: ' || return 0
+        menu_read CH "选择操作 [$MAX_CH]: " || return 0
         case "$CH" in
             1) kernel_update ;;
             2) kernel_newer_track ;;

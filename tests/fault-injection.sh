@@ -1767,6 +1767,7 @@ self_reconcile_tc_after_update >/dev/null \
     kfail() { echo "Kernel: $*" >&2; exit 1; }
     KERNEL_BOOT_DIR="$K/boot"; KERNEL_MODULES_DIR="$K/modules"; KERNEL_STATE_FILE="$K/state"
     KERNEL_BACKPORTS_LIST="$K/apt/vps-tools-backports.list"; KERNEL_OS_RELEASE="$K/os-release"
+    KERNEL_OPHUB_RELEASE="$K/ophub-release"
     KERNEL_ARMBIAN_RELEASE="$K/armbian-release"; KERNEL_ARMBIAN_IMAGE_RELEASE="$K/armbian-image-release"
     KERNEL_GRUB_DEFAULT_FILE="$K/default-grub"; KERNEL_BOOT_ID_FILE="$K/boot_id"; KERNEL_MEMINFO="$K/meminfo"
     KT_RUN=6.1.0-28-cloud-amd64; KT_PM=apt; KT_CONTAINER=0; KT_AVAIL=4000000
@@ -1891,21 +1892,80 @@ self_reconcile_tc_after_update >/dev/null \
             *) return 1 ;;
         esac
     }
-    armbian-update() {
-        [ "$1" = -u ] && [ "$2" = stable ] && [ "$3" = -k ] && [ "$4" = 6.12.123 ] &&
-            [ "$5" = -b ] && [ "$6" = yes ] && [ "$7" = -d ] && [ "$8" = deb ] || return 1
-        echo kernel > "$K/boot/vmlinuz-6.12.123-ophub"
-        echo initrd > "$K/boot/initrd.img-6.12.123-ophub"
-        mkdir -p "$K/modules/6.12.123-ophub"
-        echo 'linux /vmlinuz-6.12.123-ophub root=/dev/vda1' >> "$K/boot/grub/grub.cfg"
-    }
-    [ "$(kernel_ophub_latest_612)" = 6.12.123 ] || kfail 'ophub latest 6.12 parsing failed'
-    [ "$(kernel_ophub_current_612)" = 6.12.112 ] || kfail 'ophub current 6.12 parsing failed'
-    OUTPUT=$(kernel_ophub_update <<< n 2>&1) || kfail "ophub update check failed: $OUTPUT"
-    [[ "$OUTPUT" = *'已取消'* ]] || kfail "ophub update cancellation was not reported: $OUTPUT"
-    OUTPUT=$(kernel_ophub_update <<< y 2>&1) || kfail "ophub update failed: $OUTPUT"
-    grep -q 'armbian-update -u stable -k 6.12.123 -b yes -d deb' <<< "$OUTPUT" || kfail 'ophub upgrade preview missing pinned command'
-    [ "$(kernel_state_get expected)" = 6.12.123-ophub ] || kfail 'ophub upgrade state not recorded'
+    (
+        export KT_BOARD="$K/board"
+        flock() { [ "$*" = "-n 9" ]; }
+        KERNEL_BOOT_DIR="$KT_BOARD/boot"; KERNEL_MODULES_DIR="$KT_BOARD/modules"
+        KERNEL_OPHUB_RELEASE="$KT_BOARD/ophub-release"; KERNEL_OPHUB_TOOL="$KT_BOARD/armbian-update"
+        KERNEL_OPHUB_BACKUP="$KT_BOARD/backup"; KERNEL_STATE_FILE="$KT_BOARD/state"
+        mkdir -p "$KERNEL_BOOT_DIR/dtb/amlogic" "$KERNEL_MODULES_DIR/$KT_RUN" "$KT_BOARD/bin"
+        echo "KERNEL_REPO='ophub/kernel'
+KERNEL_TAGS='stable'
+PLATFORM='amlogic'
+BOOT_CONF='uEnv.txt'
+FDTFILE='test.dtb'" > "$KERNEL_OPHUB_RELEASE"
+        echo FDT=/dtb/amlogic/test.dtb > "$KERNEL_BOOT_DIR/uEnv.txt"
+        echo dtb > "$KERNEL_BOOT_DIR/dtb/amlogic/test.dtb"
+        echo dep > "$KERNEL_MODULES_DIR/$KT_RUN/modules.dep"
+        echo old > "$KERNEL_BOOT_DIR/vmlinuz-$KT_RUN"
+        echo old-init > "$KERNEL_BOOT_DIR/uInitrd-$KT_RUN"
+        cp "$KERNEL_BOOT_DIR/vmlinuz-$KT_RUN" "$KERNEL_BOOT_DIR/zImage"
+        cp "$KERNEL_BOOT_DIR/uInitrd-$KT_RUN" "$KERNEL_BOOT_DIR/uInitrd"
+        printf '%s\n' '#!/bin/bash' 'echo reboot >> "$KT_BOARD/log"; exit 1' > "$KT_BOARD/bin/reboot"
+        chmod +x "$KT_BOARD/bin/reboot"
+        export PATH="$KT_BOARD/bin:$PATH"
+        cat > "$KERNEL_OPHUB_TOOL" <<'KT_UPDATER'
+#!/bin/bash
+set -eu
+[ "$*" = "-u stable -k 6.12.123 -b yes -d deb -r ophub/kernel" ]
+check_kernel() { [ ! -e ./linux-image.deb ]; }
+backup_kernel() {
+    mkdir -p "$KT_BOARD/backup/6.12.112"
+    for part in boot modules dtb-amlogic; do
+        echo archive > "$KT_BOARD/backup/6.12.112/$part-6.12.112-ophub.tar.gz"
+    done
+    (cd "$KT_BOARD/backup/6.12.112" && sha256sum *.tar.gz > sha256sums)
+}
+check_kernel
+backup_kernel
+echo install >> "$KT_BOARD/log"
+mkdir -p "$KT_BOARD/modules/6.12.123-ophub"
+echo dep > "$KT_BOARD/modules/6.12.123-ophub/modules.dep"
+cd "$KT_BOARD/boot"
+echo new > vmlinuz-6.12.123-ophub
+cp vmlinuz-6.12.123-ophub zImage
+echo new-init > uInitrd-6.12.123-ophub
+cp uInitrd-6.12.123-ophub uInitrd
+reboot
+KT_UPDATER
+        chmod +x "$KERNEL_OPHUB_TOOL"
+        cd "$KT_BOARD"
+        touch linux-image.deb
+        [ "$(kernel_ophub_latest_612)" = 6.12.123 ] || kfail 'ophub latest 6.12 parsing failed'
+        [ "$(kernel_ophub_current_612)" = 6.12.112 ] || kfail 'ophub current 6.12 parsing failed'
+        KT_CONTAINER=1 kernel_ophub_update <<< y >/dev/null 2>&1 && kfail 'container allowed'
+        KT_RUN=6.12.112-armbian kernel_ophub_update <<< y >/dev/null 2>&1 && kfail 'non-ophub allowed'
+        KT_RUN=6.18.2-ophub kernel_ophub_update <<< y >/dev/null 2>&1 && kfail 'wrong series allowed'
+        KT_AVAIL=12 kernel_ophub_update <<< y >/dev/null 2>&1 && kfail 'low space ignored'
+        OUTPUT=$(KT_RUN=6.12.124-ophub kernel_ophub_update <<< y 2>&1)
+        [[ "$OUTPUT" = *'不会降级'* ]] || kfail 'downgrade allowed'
+        OUTPUT=$(kernel_ophub_update <<< n 2>&1) || kfail "ophub update check failed: $OUTPUT"
+        [[ "$OUTPUT" = *'已取消'* ]] && [ ! -e "$KT_BOARD/log" ] || kfail "ophub cancellation failed: $OUTPUT"
+        sed 's/^reboot$/systemctl reboot/' "$KERNEL_OPHUB_TOOL" > "$KT_BOARD/unknown"
+        chmod +x "$KT_BOARD/unknown"
+        KERNEL_OPHUB_TOOL="$KT_BOARD/unknown" kernel_ophub_prepare "$KT_BOARD/copy" && kfail 'unexpected reboot accepted'
+        OUTPUT=$(kernel_ophub_update <<< $'y\nREBOOT' 2>&1) || kfail "ophub update failed: $OUTPUT"
+        [ "$(cat "$KT_BOARD/log")" = install ] && ! grep -q reboot "$K/log" || kfail 'unexpected reboot'
+        [ "$(kernel_state_get expected)" = 6.12.123-ophub ] || kfail 'ophub state not recorded'
+        [ "$(kernel_state_get verification)" = verified ] || kfail 'ophub not verified'
+        grep -qx reboot "$KERNEL_OPHUB_TOOL" || kfail 'original updater modified'
+        kernel_ophub_update <<< y >/dev/null 2>&1 && kfail 'repeated upgrade before reboot'
+        echo broken > "$KERNEL_BOOT_DIR/uInitrd"
+        kernel_reboot_prompt <<< REBOOT >/dev/null 2>&1 && kfail 'reboot with broken initrd'
+        kernel_state_write 6.12.123-ophub "$KT_RUN" unverified
+        kernel_reboot_prompt <<< REBOOT >/dev/null 2>&1 && kfail 'unverified reboot'
+        ! grep -q reboot "$K/log" || kfail 'reboot issued after failed verification'
+    )
     KT_RUN=6.1.0-28-cloud-amd64
     KT_PM=opkg
     OUTPUT=$(kernel_update 2>&1) && kfail 'OpenWrt was not refused'
