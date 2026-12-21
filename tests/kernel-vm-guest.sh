@@ -67,7 +67,12 @@ case "$PHASE" in
             # once they are gone.
             OUTPUT=$(kernel_cleanup <<< y 2>&1) || fail "cleanup failed: $OUTPUT"
             printf '%s\n' "$OUTPUT"
-            printf '%s\n' "$(kernel_installed_list)" | grep -q "^$PREVIOUS " || fail 'kernel held by the release metapackage was removed'
+            # Ubuntu archives can update the release metapackage to depend only
+            # on the newly installed kernel. Preserve the old one when it is
+            # still referenced, and allow cleanup when it is no longer held.
+            if printf '%s\n' "$(kernel_apt_meta_releases)" | grep -qFx "$PREVIOUS"; then
+                printf '%s\n' "$(kernel_installed_list)" | grep -q "^$PREVIOUS " || fail 'kernel held by the release metapackage was removed'
+            fi
             NAMES=()
             for NAME in linux-virtual linux-image-virtual linux-headers-virtual linux-generic linux-image-generic linux-headers-generic; do
                 ! kernel_apt_pkg_installed "$NAME" || NAMES+=("$NAME")
