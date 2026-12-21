@@ -1,9 +1,9 @@
 {
   "name": "SSH-Hardening",
-  "version": "V3.13.17",
+  "version": "V3.13.18",
   "file": "SSH-Hardening.sh",
-  "sha256": "8ee03c5fca4b708c594b4ea6ff6e430e3a14961fdb0945b62edf25daaef6c1c2",
-  "generated_at": "2026-12-21T05:19:43Z",
+  "sha256": "db26ce92c5b77be89b258782423696c7bf2e76483f816ef0d9cc4e4aeb476c4b",
+  "generated_at": "2026-12-21T06:40:49Z",
   "urls": [
     "https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/heads/main/SSH-Hardening.sh",
     "https://github.com/chnnic/SSH-Hardening/raw/refs/heads/main/SSH-Hardening.sh",

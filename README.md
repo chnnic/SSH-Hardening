@@ -1,4 +1,4 @@
-# VPS 开荒脚本 V3.13.17
+# VPS 开荒脚本 V3.13.18
 
 > **银趴火山帮** 出品 · SSH · BBR · DDNS · Caddy · Firewall · NFT 转发
 
@@ -16,7 +16,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ### 离线安装包
 
-适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.17** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
+适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.18** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
 
 **方式一：中国内地 VPS 通过加速链接直接下载**
 
@@ -24,12 +24,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ```bash
 cd /root
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.17/vps-tools-offline-V3.13.17.tar.gz
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.17/vps-tools-offline-V3.13.17.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.17.tar.gz.sha256
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.18/vps-tools-offline-V3.13.18.tar.gz
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.18/vps-tools-offline-V3.13.18.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.18.tar.gz.sha256
 ```
 
-也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.17/vps-tools-offline-V3.13.17.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.17/vps-tools-offline-V3.13.17.tar.gz.sha256)。
+也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.18/vps-tools-offline-V3.13.18.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.18/vps-tools-offline-V3.13.18.tar.gz.sha256)。
 
 > 加速服务由第三方提供，可用性取决于当地网络；若不可用，请使用下方直连下载后上传的方式。SHA256 用于完整性核验；包和校验文件都来自同一镜像时，不能独立证明来源可信，安全要求较高时应从 GitHub 或其他可信渠道另行获取校验值。校验失败时不要继续安装。
 
@@ -38,24 +38,24 @@ sha256sum -c vps-tools-offline-V3.13.17.tar.gz.sha256
 先在一台可以访问 GitHub 的电脑或跳板机下载：
 
 ```bash
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.17/vps-tools-offline-V3.13.17.tar.gz
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.17/vps-tools-offline-V3.13.17.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.17.tar.gz.sha256
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.18/vps-tools-offline-V3.13.18.tar.gz
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.18/vps-tools-offline-V3.13.18.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.18.tar.gz.sha256
 ```
 
 再通过 `scp`、SFTP 或 WinSCP 将两个文件传到 VPS。Linux/macOS 示例：
 
 ```bash
-scp vps-tools-offline-V3.13.17.tar.gz* root@你的VPS地址:/root/
+scp vps-tools-offline-V3.13.18.tar.gz* root@你的VPS地址:/root/
 ```
 
 方式一直接下载或方式二上传完成后，确认两个文件都在 VPS 的 `/root` 目录，登录 VPS 后离线安装：
 
 ```bash
 cd /root
-sha256sum -c vps-tools-offline-V3.13.17.tar.gz.sha256
-tar -xzf vps-tools-offline-V3.13.17.tar.gz
-cd vps-tools-offline-V3.13.17
+sha256sum -c vps-tools-offline-V3.13.18.tar.gz.sha256
+tar -xzf vps-tools-offline-V3.13.18.tar.gz
+cd vps-tools-offline-V3.13.18
 bash install.sh
 v
 ```
@@ -597,7 +597,7 @@ DNS 设置会自动识别 `systemd-resolved`、NetworkManager、openresolv/resol
 
 | 功能 | 说明 |
 |------|------|
-| 状态 | 运行中的内核、已安装的内核、内核元包与本机索引里的可用版本、等待重启生效的新内核、`/boot` 可用空间 |
+| 状态 | 运行中的内核、已安装的内核、内核元包与本机索引里的可用版本、等待重启生效的新内核、`/boot` 可用空间。检测到 Armbian / ophub 时显示板卡内核来源，并提供 stable 6.12 检查入口 |
 | 检查并更新内核 | 跟随当前运行的内核系列：Debian / Ubuntu 升级对应的内核元包（如 `linux-image-cloud-amd64`、`linux-image-virtual`，没装元包时先装上；成套的 `linux-virtual`、内核头文件元包一起升级），RHEL 系升级 `kernel` 软件包，Alpine 升级 `linux-virt` / `linux-lts` |
 | 切换到较新的内核系列 | Debian 切到 backports 内核（软件源里没有时自动添加，沿用当前镜像地址；没装上内核时撤销添加的软件源），Ubuntu LTS 切到 HWE 内核；之后的更新继续跟随新系列 |
 | 清理旧内核 | 保留正在运行的、最新安装的和仍由内核元包管理的内核，其余连同模块、头文件一起卸载；会连带删除其他软件包时停止 |
@@ -610,6 +610,7 @@ DNS 设置会自动识别 `systemd-resolved`、NetworkManager、openresolv/resol
 - **安装后核对**：内核文件、initramfs、模块目录和引导配置（GRUB / BLS / extlinux）里的启动项。不完整时提示不要重启，Debian / Ubuntu 可当场移除没装完整的内核包。
 - **重启后**：再次进入菜单会报告是否已经进入新内核；重启后仍是旧内核时提示检查引导默认项。
 - **回退**：Debian / Ubuntu / RHEL 系保留旧内核，新内核起不来时在服务商面板的 VNC 控制台从引导菜单选旧内核。Alpine 每个系列只保留一个内核，没有可回退的旧内核，升级前会说明。
+- **Armbian / ophub**：检测到 `armbian-release`、`armbian-image-release` 或 `*-ophub` / `*-armbian` 内核时，不刷新 Debian APT，也不安装 Debian 内核。菜单会检查 `ophub/kernel` 的 `kernel_stable` 最新 `6.12.N.tar.gz`，只接受 6.12 系列，确认后固定执行 `armbian-update -u stable -k 版本 -b yes -d deb`。升级前必须确认 VNC 可用，工具会自动备份当前内核，升级后检查内核文件、initramfs、模块目录和引导项，不自动重启。检查失败或启动异常时请使用 `armbian-update -s` 或 VNC 引导菜单回滚。
 
 ---
 
@@ -769,6 +770,7 @@ tests/smoke.sh
 
 | 版本 | 主要变更 |
 |------|---------|
+| **V3.13.18** | Armbian/ophub 内核页新增 ophub/kernel stable 最新 6.12 检查。确认后调用 `armbian-update`，固定目标版本、自动备份当前内核、检查引导文件，升级后由用户确认 VNC 可用再手动重启。 |
 | **V3.13.17** | Armbian/ophub 内核会被识别为板卡专用内核。脚本不再刷新 APT 或安装 Debian 内核，提示使用 Armbian/ophub 官方工具管理，避免覆盖专用引导配置。 |
 | **V3.13.16** | Debian 13 DD 重装默认使用 root，避免将菜单输入误作用户名。新系统自动安装 ca-certificates 和 curl。更新离线包。 |
 | **V3.13.15** | Debian 13 DD 重装提前下载并校验同一版本的重装工具与辅助文件，将 debian.cfg 和安装日志页面写入 initrd 并回读核验，避免重启后因无法访问 GitHub 而退回手动安装。更新离线包。 |
