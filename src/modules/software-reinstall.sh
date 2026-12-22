@@ -176,6 +176,54 @@ reinstall_is_container() {
     grep -qaE 'lxc|openvz|docker|kubepods|containerd' /proc/1/cgroup /proc/1/environ 2>/dev/null
 }
 
+# 与上游一样只检查 UEFI。只读探测，不安装工具、不挂载 efivarfs。
+REINSTALL_EFI_DIR=/sys/firmware/efi
+reinstall_secure_boot_state() {
+    local VAR VALUE="" MOK="" LOG=""
+    [ -d "$REINSTALL_EFI_DIR" ] || { echo legacy; return 0; }
+    VAR="$REINSTALL_EFI_DIR/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+    if [ -r "$VAR" ]; then
+        # efivarfs 前四个字节是属性，之后才是 SecureBoot 的值。
+        VALUE=$(od -An -tu1 -j4 -N1 "$VAR" 2>/dev/null | tr -d '[:space:]') || VALUE=""
+        [ "$VALUE" != 1 ] || { echo enabled; return 0; }
+    fi
+    if command -v mokutil >/dev/null 2>&1; then
+        MOK=$(LC_ALL=C mokutil --sb-state 2>/dev/null) || MOK=""
+        grep -Eiq '^SecureBoot[[:space:]]+enabled([[:space:]]|$)' <<< "$MOK" && { echo enabled; return 0; }
+    fi
+    # 即使其他来源报告关闭，上游也会按本次启动日志中的 enabled 拒绝重装。
+    LOG=$(LC_ALL=C dmesg 2>/dev/null | grep -Ei 'secure boot (enabled|disabled)([[:space:]]|$)' || true)
+    if grep -Fiq 'secure boot enabled' <<< "$LOG"; then
+        echo enabled
+    elif [ "$VALUE" = 0 ] || grep -Eiq '^SecureBoot[[:space:]]+disabled([[:space:]]|$)' <<< "$MOK" || grep -Fiq 'secure boot disabled' <<< "$LOG"; then
+        echo disabled
+    else
+        echo unknown
+    fi
+}
+
+reinstall_secure_boot_check() {
+    case "$(reinstall_secure_boot_state)" in
+        enabled)
+            reinstall_bilingual_error "Secure Boot（安全启动）已启用，重装工具不支持，已停止" \
+                "Secure Boot is enabled. The reinstall tool cannot proceed."
+            reinstall_bilingual_hint "本次未准备重装，无需为此重启。可用服务商重装功能安装 Debian 等系统" \
+                "No reinstall was staged by this attempt. No reboot is needed. Consider the provider's OS installer."
+            if [ "$1" = microsoft ]; then
+                reinstall_bilingual_hint "Hyper-V 请在宿主机或云平台的虚拟机安全设置中检查 Secure Boot" \
+                    "For Hyper-V, check Secure Boot in the host or cloud VM security settings."
+            fi
+            reinstall_bilingual_hint "如需使用本工具，请联系服务商确认能否关闭安全启动，生效后再重试" \
+                "If you need this tool, ask your provider whether Secure Boot can be disabled before retrying."
+            return 1 ;;
+        disabled) echo "  Secure Boot：已关闭 / Disabled" ;;
+        legacy) echo "  Secure Boot：非 UEFI 启动 / Not booted via UEFI" ;;
+        *) reinstall_bilingual_warn "无法确认 Secure Boot 状态，请核对服务商设置。重装工具仍会检查" \
+            "Secure Boot status unknown. Check provider settings. The installer will check again." ;;
+    esac
+    return 0
+}
+
 reinstall_download_engine() {
     local DEST="$1"
     local URL="https://raw.githubusercontent.com/bin456789/reinstall/main/reinstall.sh"
@@ -433,6 +481,7 @@ reinstall_run_target() {
     echo -e "  当前根分区 / Current root partition：${BOLD}${ROOT_SOURCE:-未知}${NC}"
     echo -e "  系统磁盘 / System disk：${BOLD}${ROOT_DISK:-自动识别}${NC}"
     echo -e "  虚拟化 / Virtualization：${BOLD}${VIRT:-物理机}${NC}"
+    reinstall_secure_boot_check "$VIRT" || return 1
     echo ""
     reinstall_bilingual_error "继续操作将清空整块系统盘，现有系统和所有数据不可恢复" "Continuing will erase the entire system disk; all data will be lost"
     reinstall_bilingual_warn "请先确认商家控制台/VNC可用，并已在异地保存必要备份" "Confirm provider console/VNC access and back up all needed data elsewhere"

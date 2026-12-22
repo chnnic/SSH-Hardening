@@ -151,6 +151,8 @@ grep -q '重启请求失败' "$TMP/failed-reboot" || fail 'reboot failure messag
 
 # Upstream success is mandatory. No real downloader/engine/host introspection.
 (
+    # shellcheck disable=SC2034 # read by the generated script
+    REINSTALL_EFI_DIR="$TMP/efi"
     reinstall_is_container() { return 1; }
     findmnt() { echo /dev/mock1; }
     lsblk() { echo mock; }
@@ -166,6 +168,46 @@ grep -q '重启请求失败' "$TMP/failed-reboot" || fail 'reboot failure messag
     }
     bash() { printf '%s\n' "$*" >> "$TMP/engine"; return "$ENGINE_RC"; }
     reinstall_reboot_menu() { echo ready >> "$TMP/ready"; }
+    (
+        systemd-detect-virt() { echo microsoft; }
+        dmesg() { printf '%s\n' "$SB_LOG"; }
+        mokutil() { printf '%s\n' "$SB_MOK"; }
+        reinstall_collect_auth_args() { fail 'secure boot reached SSH credentials'; }
+        reinstall_debian13_prepare() { fail 'secure boot reached Debian 13 preparation'; }
+        reinstall_download_engine() { fail 'secure boot reached download'; }
+        reinstall_reboot_menu() { fail 'secure boot reached reboot'; }
+        SB_LOG='[    0.000000] secureboot: Secure boot enabled'
+        SB_MOK=''
+        [ "$(reinstall_secure_boot_state)" = legacy ] || fail 'legacy boot misdetected'
+        mkdir -p "$REINSTALL_EFI_DIR/efivars"
+        SB_VAR="$REINSTALL_EFI_DIR/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+        if reinstall_run_target Debian debian 13 <<< ERASE-ALL-DATA > "$TMP/blocked"; then fail 'Hyper-V Secure Boot accepted'; fi
+        grep -Fq 'Secure Boot' "$TMP/blocked" && grep -Fq 'Hyper-V' "$TMP/blocked" || fail 'missing Hyper-V guidance'
+        ! grep -Fq ERASE-ALL-DATA "$TMP/blocked" || fail 'Secure Boot checked after destructive confirmation'
+        SB_LOG=''
+        SB_MOK='SecureBoot enabled'
+        if reinstall_run_target RAW dd --img https://example.invalid/file.raw <<< ERASE-ALL-DATA >/dev/null; then fail 'RAW accepted Secure Boot'; fi
+        SB_MOK=''
+        printf '\007\000\000\000\001' > "$SB_VAR"
+        [ "$(reinstall_secure_boot_state)" = enabled ] || fail 'EFI SecureBoot=1'
+        printf '\007\000\000\000\000' > "$SB_VAR"
+        [ "$(reinstall_secure_boot_state)" = disabled ] || fail 'EFI SecureBoot=0'
+        SB_LOG='secureboot: Secure boot enabled'
+        [ "$(reinstall_secure_boot_state)" = enabled ] || fail 'conflicting enabled log ignored'
+        : > "$SB_VAR"
+        SB_LOG='secureboot: Secure boot disabled'
+        [ "$(reinstall_secure_boot_state)" = disabled ] || fail 'disabled boot log'
+        SB_LOG=''
+        SB_MOK='SecureBoot disabled'
+        [ "$(reinstall_secure_boot_state)" = disabled ] || fail 'disabled mokutil'
+        mokutil() { return 1; }
+        dmesg() { return 1; }
+        [ "$(reinstall_secure_boot_state)" = unknown ] || fail 'unknown Secure Boot reported disabled'
+        reinstall_secure_boot_check kvm > "$TMP/unknown"
+        grep -Fq 'status unknown' "$TMP/unknown" || fail 'unknown Secure Boot warning missing'
+    )
+    # shellcheck disable=SC2034 # isolate the remaining cases from the host
+    REINSTALL_EFI_DIR="$TMP/no-efi"
     ENGINE_RC=1
     if reinstall_run_target Debian debian 13 <<< ERASE-ALL-DATA >/dev/null; then fail 'failed engine accepted'; fi
     [[ ! -e "$TMP/ready" ]] || fail 'failed engine exposed reboot'

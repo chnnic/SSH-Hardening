@@ -121,8 +121,9 @@ STUB
         # Older Linux versions may require /run/sshd for -T; the fixture check above always runs.
         if sshd -G -f "$SSHD_CONFIG" > "$AT_TMP/effective" 2>/dev/null \
             || sshd -T -f "$SSHD_CONFIG" > "$AT_TMP/effective" 2>/dev/null; then
-            grep -qx 'kbdinteractiveauthentication no' "$AT_TMP/effective" || fail 'sshd still accepts interactive auth'
-            grep -qx 'usepam yes' "$AT_TMP/effective" || fail 'PAM sessions were disabled'
+            # OpenSSH 10.6 prints mixed-case directive names in sshd -G.
+            grep -iqx 'kbdinteractiveauthentication no' "$AT_TMP/effective" || fail 'sshd still accepts interactive auth'
+            grep -iqx 'usepam yes' "$AT_TMP/effective" || fail 'PAM sessions were disabled'
         fi
     fi
 )
