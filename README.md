@@ -1,4 +1,4 @@
-# VPS 开荒脚本 V3.13.18
+# VPS 开荒脚本 V3.13.19
 
 > **银趴火山帮** 出品 · SSH · BBR · DDNS · Caddy · Firewall · NFT 转发
 
@@ -16,7 +16,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ### 离线安装包
 
-适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.18** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
+适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.19** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
 
 **方式一：中国内地 VPS 通过加速链接直接下载**
 
@@ -24,12 +24,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ```bash
 cd /root
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.18/vps-tools-offline-V3.13.18.tar.gz
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.18/vps-tools-offline-V3.13.18.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.18.tar.gz.sha256
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.19/vps-tools-offline-V3.13.19.tar.gz
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.19/vps-tools-offline-V3.13.19.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.19.tar.gz.sha256
 ```
 
-也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.18/vps-tools-offline-V3.13.18.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.18/vps-tools-offline-V3.13.18.tar.gz.sha256)。
+也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.19/vps-tools-offline-V3.13.19.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.19/vps-tools-offline-V3.13.19.tar.gz.sha256)。
 
 > 加速服务由第三方提供，可用性取决于当地网络；若不可用，请使用下方直连下载后上传的方式。SHA256 用于完整性核验；包和校验文件都来自同一镜像时，不能独立证明来源可信，安全要求较高时应从 GitHub 或其他可信渠道另行获取校验值。校验失败时不要继续安装。
 
@@ -38,24 +38,24 @@ sha256sum -c vps-tools-offline-V3.13.18.tar.gz.sha256
 先在一台可以访问 GitHub 的电脑或跳板机下载：
 
 ```bash
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.18/vps-tools-offline-V3.13.18.tar.gz
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.18/vps-tools-offline-V3.13.18.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.18.tar.gz.sha256
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.19/vps-tools-offline-V3.13.19.tar.gz
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.19/vps-tools-offline-V3.13.19.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.19.tar.gz.sha256
 ```
 
 再通过 `scp`、SFTP 或 WinSCP 将两个文件传到 VPS。Linux/macOS 示例：
 
 ```bash
-scp vps-tools-offline-V3.13.18.tar.gz* root@你的VPS地址:/root/
+scp vps-tools-offline-V3.13.19.tar.gz* root@你的VPS地址:/root/
 ```
 
 方式一直接下载或方式二上传完成后，确认两个文件都在 VPS 的 `/root` 目录，登录 VPS 后离线安装：
 
 ```bash
 cd /root
-sha256sum -c vps-tools-offline-V3.13.18.tar.gz.sha256
-tar -xzf vps-tools-offline-V3.13.18.tar.gz
-cd vps-tools-offline-V3.13.18
+sha256sum -c vps-tools-offline-V3.13.19.tar.gz.sha256
+tar -xzf vps-tools-offline-V3.13.19.tar.gz
+cd vps-tools-offline-V3.13.19
 bash install.sh
 v
 ```
@@ -636,6 +636,10 @@ DNS 设置会自动识别 `systemd-resolved`、NetworkManager、openresolv/resol
 
 **一键 DD / 系统重装：**
 
+**Secure Boot（安全启动）**：所有重装目标都会在要求输入 `ERASE-ALL-DATA` 之前检查。UEFI 环境下只读检查固件变量、已有的 `mokutil` 和本次启动日志。检测到启用就停止，不收集登录凭据、不下载重装工具、不设置重装引导。无法确定时会提醒，保留上游工具的检查。仅下载工具的选项不受影响。
+
+若显示 `Please disable secure boot first.`，无需为这次失败重启。可优先用服务商面板提供的兼容系统镜像重装。必须使用 DD 时，请先备份并确认救援控制台可用，再向服务商核实是否允许关闭安全启动。Hyper-V 的开关由宿主机或云平台管理，脚本不会修改固件设置。变更生效后可用 `mokutil --sb-state` 核实，再重新进入重装菜单。
+
 界面同时显示中文和英文。官方工具成功完成重装准备后，会提供 `1 立即重启 / 0 稍后重启返回 / 00 退出`。选择重启后必须再次输入 `REBOOT`；准备失败、仅下载工具、取消或直接回车都不会自动重启。重启会断开 SSH，请通过商家控制台/VNC查看进度。看到 `Reinstalling...`、BusyBox 或 `~ #` 时，表示仍在安装环境，不是新系统已经安装完成。后续日志由官方工具生成，可能只显示英文；停在 `~ #` 时可查看 `tail -fn+1 /var/log/syslog`。
 
 **注意：稍后重启或退出脚本不会撤销重装准备，下次重启仍会进入安装环境。** 如果改变主意，应先按官方工具说明运行 `bash /root/reinstall.sh reset` 取消准备。
@@ -777,6 +781,7 @@ tests/smoke.sh
 
 | 版本 | 主要变更 |
 |------|---------|
+| **V3.13.19** | 一键 DD 在输入清盘确认词、收集 SSH 凭据及下载工具前检查 Secure Boot。启用时停止并提示处理方法，Hyper-V 额外提示宿主机设置。 |
 | **V3.13.18** | Armbian/ophub 内核页新增 ophub/kernel stable 最新 6.12 检查。确认后调用 `armbian-update`，固定目标版本、自动备份当前内核、检查引导文件，核验备份和板卡引导文件后由用户手动重启。 |
 | **V3.13.17** | Armbian/ophub 内核会被识别为板卡专用内核。脚本不再刷新 APT 或安装 Debian 内核，提示使用 Armbian/ophub 官方工具管理，避免覆盖专用引导配置。 |
 | **V3.13.16** | Debian 13 DD 重装默认使用 root，避免将菜单输入误作用户名。新系统自动安装 ca-certificates 和 curl。更新离线包。 |
