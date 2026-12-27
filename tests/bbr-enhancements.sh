@@ -15,7 +15,7 @@ bbr_default_ipv6_iface() { echo ''; }
 fixture() {
     TEST_CASE="$TMP/$1"
     mkdir -p "$TEST_CASE"
-    export TMPDIR="$TEST_CASE"
+    export TMPDIR="$TEST_CASE" VPS_AUDIT_LOG="$TEST_CASE/audit"
     export BBR_PROC_SYS="$TEST_CASE/proc/sys"
     BBR_PROC_NET="$TEST_CASE/proc/net"
     export BBR_BASELINE_FILE="$TEST_CASE/baseline.conf"
@@ -129,7 +129,7 @@ OUTPUT=$(bbr_tcp_status)
 [[ "$OUTPUT" = *'当前: 1（已开启：ECN 异常时允许回退）'* ]] || fail 'ECN fallback status missing'
 [[ "$OUTPUT" = *'当前: 1（已开启按需模式：检测到黑洞后探测）'* ]] || fail 'MTU on-demand mode shown as disabled'
 [[ "$OUTPUT" = *'已保存: 3 · 首次基线: 1'* ]] || fail 'saved/baseline values lost'
-[ "$(printf '%s\n' "$OUTPUT" | grep -c '推荐:')" = 4 ] || fail 'recommendations missing'
+[ "$(printf '%s\n' "$OUTPUT" | grep -c '推荐:')" = 5 ] || fail 'recommendations missing'
 [[ "$OUTPUT" = *'推荐: 3（客户端 + 服务端；需应用支持）'* ]] || fail 'TFO recommendation missing'
 [[ "$OUTPUT" = *'推荐: 1（主动启用增强时；配合 fallback=1）'* ]] || fail 'ECN recommendation lost compatibility context'
 [[ "$OUTPUT" = *'推荐: 1（允许异常回退；ECN 关闭时不生效）'* ]] || fail 'fallback recommendation missing'
@@ -739,6 +739,108 @@ fixture conntrack
     printf '200000\n' > "$CT"
     printf 'n\n' | bbr_conntrack_menu >/dev/null 2>&1
     [ "$(cat "$CT")" = 200000 ] || fail 'declined conntrack menu still applied'
+)
+
+
+# The same fixtures exercise the upstream and standalone menus.
+fixture basic_checks
+(
+    logger() { :; }
+    for GROUP in $BBR_BASIC_GROUPS IDLE; do
+        printf '1\n' > "$(bbr_sysctl_path "$(bbr_tcp_keys "$GROUP")")"
+    done
+    printf '300\n' > "$BBR_PROC_SYS/net/ipv4/tcp_reordering"
+    printf '0\n' > "$BBR_PROC_SYS/net/ipv4/tcp_sack"
+    BBR_FAIL_READ=net.ipv4.tcp_dsack
+    OUTPUT=$(bbr_basic_status)
+    [[ "$OUTPUT" == *'300 / 3'* && "$OUTPUT" == *'不可读'* && "$OUTPUT" == *'0 / 1'* ]] || fail 'basic value reporting'
+    bbr_tcp_change on $BBR_BASIC_GROUPS <<< n >/dev/null
+    [ ! -s "$WRITE_LOG" ] || fail 'cancel changed basic settings'
+    BBR_FAIL_WRITE=net.ipv4.tcp_reordering=3
+    ! bbr_tcp_change on $BBR_BASIC_GROUPS <<< y >/dev/null 2>&1 || fail 'basic transaction ignored failure'
+    [ "$(sysctl -n net.ipv4.tcp_sack)" = 0 ] || fail 'basic rollback'
+    cmp -s "$SYSCTL_FILE" "$TEST_CASE/original.conf" || fail 'basic rollback changed persistence'
+    BBR_FAIL_WRITE=""
+    : > "$WRITE_LOG"
+    bbr_tcp_change on $BBR_BASIC_GROUPS <<< y >/dev/null || fail 'basic transaction'
+    [ "$(wc -l < "$WRITE_LOG")" -eq 3 ] || fail 'basic write scope'
+    [ "$(sysctl -n net.ipv4.tcp_no_metrics_save)" = 0 ] || fail 'cache flag inverted'
+    [ "$(sysctl -n net.ipv4.tcp_reordering)" = 3 ] || fail 'reordering not corrected'
+    CONFIG=$(bbr_generate_config 8192 8192 balanced 0)
+    [ "$(bbr_config_value "$CONFIG" net.ipv4.tcp_sack)" = 1 ] || fail 'preset lost SACK preference'
+    ! bbr_config_has_key "$CONFIG" net.ipv4.tcp_dsack || fail 'unreadable DSACK managed'
+    ! bbr_config_has_key "$CONFIG" net.ipv4.tcp_timestamps || fail 'matching timestamps taken over'
+    ! bbr_config_has_key "$CONFIG" net.ipv4.tcp_slow_start_after_idle || fail 'IDLE enabled by default'
+    bbr_backup_sysctl >/dev/null
+    bbr_tcp_change system $BBR_BASIC_GROUPS <<< y >/dev/null || fail 'basic baseline restore'
+    [ "$(sysctl -n net.ipv4.tcp_reordering)" = 300 ] || fail 'basic baseline lost'
+    ! bbr_config_has_key "$(cat "$SYSCTL_FILE")" net.ipv4.tcp_sack || fail 'SACK remains managed'
+    bbr_tcp_change off IDLE <<< y >/dev/null || fail 'idle off'
+    bbr_tcp_apply_recommended <<< y >/dev/null || fail 'one click'
+    CONFIG=$(bbr_generate_config 8192 8192 throughput 0)
+    [ "$(bbr_config_value "$CONFIG" net.ipv4.tcp_slow_start_after_idle)" = 0 ] || fail 'lost idle choice'
+    bbr_tcp_change system IDLE <<< y >/dev/null || fail 'idle restore'
+    [ "$(sysctl -n net.ipv4.tcp_slow_start_after_idle)" = 1 ] || fail 'idle baseline lost'
+    bbr_restore_sysctl <<< 1 >/dev/null
+    CONFIG=$(bbr_generate_config 8192 8192 balanced 0)
+    [ "$(bbr_config_value "$CONFIG" net.ipv4.tcp_sack)" = 1 ] || fail 'backup lost basic choice'
+    ! bbr_config_has_key "$CONFIG" net.ipv4.tcp_slow_start_after_idle || fail 'backup took over idle'
+    ! bbr_config_has_key "$CONFIG" net.ipv4.tcp_timestamps || fail 'backup took over timestamps'
+)
+
+fixture queues
+(
+    bbr_reserved_ports_value() { :; }
+    bbr_conntrack_wanted() { return 1; }
+    bbr_file_max_needed() { return 1; }
+    bbr_preflight() { :; }
+    for PROFILE in relay landing line_landing; do
+        CONFIG=$(bbr_generate_config 8192 8192 "$PROFILE" 0 "")
+        [ "$(bbr_config_value "$CONFIG" net.core.netdev_max_backlog)" = 16384 ] || fail 'changed queue default'
+        case "$PROFILE" in relay) LIMIT=16384 ;; landing) LIMIT=8192 ;; line_landing) LIMIT=4096 ;; esac
+        CONFIG=$(bbr_generate_config 8192 8192 "$PROFILE" 0 "" scene)
+        [ "$(bbr_config_value "$CONFIG" net.core.netdev_max_backlog)" = "$LIMIT" ] || fail "$PROFILE queue"
+        [ "$(bbr_config_value "$CONFIG" net.ipv4.tcp_max_syn_backlog)" = 8192 ] || fail 'SYN queue changed'
+    done
+    OUTPUT=$(bbr_confirm_apply 8192 8192 test test landing <<< $'2\nn\nn\nn')
+    [[ "$OUTPUT" == *'→ 8192'* ]] || fail 'queue preview missing'
+    bbr_confirm_apply 8192 8192 test test landing <<< 0 >/dev/null
+    [ ! -s "$WRITE_LOG" ] || fail 'queue cancellation changed kernel'
+)
+
+fixture sampling
+(
+    mkdir -p "$BBR_PROC_NET" "$BBR_PROC_SYS/net/netfilter"
+    BBR_MEMINFO="$TEST_CASE/meminfo"
+    printf 'MemAvailable: 8192 kB\n' > "$BBR_MEMINFO"
+    printf 'Tcp: OutSegs RetransSegs\nTcp: 100 2\n' > "$BBR_PROC_NET/snmp"
+    printf 'TcpExt: TCPFastOpenActive TCPFastOpenActiveFail ListenDrops\nTcpExt: 2 0 10\n' > "$BBR_PROC_NET/netstat"
+    echo '0 0000000a 00000004' > "$BBR_PROC_NET/softnet_stat"
+    echo 100 > "$BBR_PROC_SYS/net/netfilter/nf_conntrack_max"
+    echo 20 > "$BBR_PROC_SYS/net/netfilter/nf_conntrack_count"
+    sleep() {
+        [ "$1" = 60 ] || fail 'unexpected sample duration'
+        printf 'Tcp: RetransSegs OutSegs\nTcp: 4 200\n' > "$BBR_PROC_NET/snmp"
+        printf 'TcpExt: TCPFastOpenActive TCPFastOpenActiveFail ListenDrops\nTcpExt: 5 1 3\n' > "$BBR_PROC_NET/netstat"
+        echo '0 00000010 00000005' > "$BBR_PROC_NET/softnet_stat"
+        echo 50 > "$BBR_PROC_SYS/net/netfilter/nf_conntrack_count"
+        echo 'MemAvailable: 7168 kB' > "$BBR_MEMINFO"
+    }
+    bbr_sample_window before > "$TEST_CASE/before"
+    OUTPUT=$(bbr_sample_window after)
+    for ITEM in '2.00%  |  --' '主动成功率  75.00%  |  --' '被动成功率  --' '监听丢弃  --' '接收队列丢包  6  |  0' '20.00% → 50.00%' '-1.00 MiB'; do
+        [[ "$OUTPUT" == *"$ITEM"* ]] || fail "missing interval metric $ITEM: $OUTPUT"
+    done
+    [ ! -s "$WRITE_LOG" ] || fail 'sampling wrote sysctl'
+    bbr_diagnose() { :; }
+    ui_pause() { :; }
+    safe_clear() { :; }
+    export BBR_SAMPLE_BEFORE=""
+    OUTPUT=$(bbr_diagnostic_menu <<< $'4\n0')
+    [[ "$OUTPUT" == *'请先选 3'* ]] || fail 'missing sampling prerequisite'
+    OUTPUT=$(bbr_diagnostic_menu <<< 00; echo SURVIVED)
+    [[ "$OUTPUT" != *SURVIVED* ]] || fail '00 did not exit diagnostics'
+    bbr_diagnostic_menu </dev/null >/dev/null
 )
 
 echo 'BBR enhancement and transaction tests passed.'

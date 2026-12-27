@@ -15,6 +15,10 @@ SYSCTL_FILE="/etc/sysctl.d/99-vps-bbr.conf"
 BBR_BASELINE_FILE="/var/lib/vps-tools/bbr-sysctl-baseline.conf"
 BBR_PROC_SYS="/proc/sys"
 BBR_PROC_NET="/proc/net"
+BBR_MEMINFO="/proc/meminfo"
+BBR_SAMPLE_BEFORE=""
+BBR_SAMPLE_END=""
+BBR_BASIC_GROUPS="TIMESTAMPS SACK DSACK WINDOW_SCALING MODERATE_RCVBUF NO_METRICS_SAVE REORDERING"
 BBR_SYSCTL_DIRS="/etc/sysctl.d:/run/sysctl.d:/usr/local/lib/sysctl.d:/usr/lib/sysctl.d:/lib/sysctl.d"
 BBR_SYSCTL_MAIN="/etc/sysctl.conf"
 BBR_NOTSENT_LOWAT=131072
@@ -82,6 +86,8 @@ bbr_managed_keys() {
         net.ipv4.udp_rmem_min \
         net.ipv4.udp_wmem_min
     bbr_scene_keys
+    local GROUP
+    for GROUP in IDLE $BBR_BASIC_GROUPS; do bbr_tcp_keys "$GROUP"; done
 }
 
 bbr_runtime_snapshot() {
@@ -417,6 +423,9 @@ bbr_sysctl_write_verified() {
 
 bbr_tcp_keys() {
     case "$1" in
+        IDLE) echo net.ipv4.tcp_slow_start_after_idle ;;
+        TIMESTAMPS|SACK|DSACK|WINDOW_SCALING|MODERATE_RCVBUF|NO_METRICS_SAVE|REORDERING)
+            printf 'net.ipv4.tcp_%s\n' "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" ;;
         TFO) echo net.ipv4.tcp_fastopen ;;
         MTU) echo net.ipv4.tcp_mtu_probing ;;
         ECN) printf '%s\n' net.ipv4.tcp_ecn net.ipv4.tcp_ecn_fallback ;;
@@ -428,14 +437,13 @@ bbr_tcp_keys() {
 bbr_tcp_config() {
     local CURRENT="${1:-}" GROUP KEY VALUE
     if [ "$#" -eq 0 ] && [ -f "$SYSCTL_FILE" ]; then CURRENT=$(cat "$SYSCTL_FILE"); fi
-    for GROUP in TFO MTU ECN; do
+    for GROUP in TFO MTU ECN IDLE $BBR_BASIC_GROUPS; do
         if printf '%s\n' "$CURRENT" | grep -qx "# VPS_TOOLS_TCP_${GROUP}=system"; then
             echo "# VPS_TOOLS_TCP_${GROUP}=system"
             continue
         fi
-        # TFO 需应用支持、部分中间设备会丢弃；ECN 依赖链路兼容。二者默认跟随系统，
-        # 只有用户在 TCP 增强里明确启用 / 关闭后才由本工具管理。
-        if { [ "$GROUP" = ECN ] || [ "$GROUP" = TFO ]; } \
+        # 只有 MTU 默认接管。旧版无标记的慢启动值仍按淘汰项处理。
+        if [ "$GROUP" != MTU ] \
             && ! printf '%s\n' "$CURRENT" | grep -qx "# VPS_TOOLS_TCP_${GROUP}=managed"; then
             echo "# VPS_TOOLS_TCP_${GROUP}=system"
             continue
@@ -462,17 +470,111 @@ bbr_tcp_without_group() {
     '
 }
 
+bbr_audit() {
+    if declare -F audit_action >/dev/null; then
+        audit_action "$@"
+    elif command -v logger >/dev/null; then
+        logger -t bbr-tune "$2 $1" || true
+    fi
+}
+
+bbr_tcp_target() {
+    case "$1" in
+        TFO|REORDERING) echo 3 ;;
+        NO_METRICS_SAVE) echo 0 ;;
+        *) echo 1 ;;
+    esac
+}
+
+bbr_basic_status() {
+    local GROUP KEY CURRENT TARGET LABEL STATUS
+    echo "  TCP 基础能力检查（当前 / 推荐）"
+    for GROUP in $BBR_BASIC_GROUPS; do
+        KEY=$(bbr_tcp_keys "$GROUP")
+        TARGET=$(bbr_tcp_target "$GROUP")
+        case "$GROUP" in
+            TIMESTAMPS) LABEL=时间戳 ;;
+            SACK) LABEL=选择性确认 ;;
+            DSACK) LABEL=重复确认 ;;
+            WINDOW_SCALING) LABEL=窗口缩放 ;;
+            MODERATE_RCVBUF) LABEL=接收缓冲自动调整 ;;
+            NO_METRICS_SAVE) LABEL='路径指标缓存（0 为启用）' ;;
+            REORDERING) LABEL=初始乱序容忍值 ;;
+        esac
+        CURRENT=$(sysctl -n "$KEY" 2>/dev/null) || CURRENT=""
+        case "$CURRENT" in
+            ''|*[!0-9]*) STATUS='?'; CURRENT=不可读 ;;
+            "$TARGET") STATUS='✓' ;;
+            *) STATUS='!' ;;
+        esac
+        echo "  $STATUS  $LABEL  $CURRENT / $TARGET  (${KEY##*.})"
+    done
+    echo "  ! 表示与通用建议不同，请先核对应用和线路需求。"
+}
+
+# 只接管当前偏离推荐的项。快照用于提交时的并发检查。
+bbr_tcp_change() {
+    local MODE=$1 GROUP KEY CURRENT TARGET CONFIG="" ANSWER TITLE
+    local BBR_SELECTED_GROUPS=() PREVIEW=()
+    shift
+    [ ! -f "$SYSCTL_FILE" ] || CONFIG=$(cat "$SYSCTL_FILE") || return 1
+    for GROUP in "$@"; do
+        KEY=$(bbr_tcp_keys "$GROUP") || return 1
+        if [ "$MODE" = system ]; then
+            bbr_config_has_key "$CONFIG" "$KEY" || continue
+            TARGET=$(bbr_baseline_value "$KEY") || { error "缺少 $KEY 的首次基线，已取消"; return 1; }
+        elif [ "$MODE" = off ]; then
+            TARGET=0
+        else
+            TARGET=$(bbr_tcp_target "$GROUP")
+        fi
+        CURRENT=$(sysctl -n "$KEY" 2>/dev/null) || CURRENT=""
+        case "$CURRENT" in
+            ''|*[!0-9]*)
+                if [ "$MODE" = system ] || [ "$GROUP" = IDLE ]; then error "$KEY 不可读，已取消"; return 1; fi
+                warn "$KEY 不可读，跳过"; continue ;;
+        esac
+        if [ "$MODE" = on ] && [ "$GROUP" != IDLE ] && [ "$CURRENT" = "$TARGET" ]; then
+            continue
+        fi
+        BBR_SELECTED_GROUPS+=("$GROUP")
+        PREVIEW+=("$KEY  $CURRENT → $TARGET")
+    done
+    [ "${#BBR_SELECTED_GROUPS[@]}" -gt 0 ] || { info "没有需要变更的可用参数"; return 0; }
+    TITLE="TCP 设置（保存并跨预设生效）"
+    [ "$MODE" != system ] || TITLE="恢复 TCP 首次基线并退出管理"
+    if declare -F confirm_change_preview >/dev/null; then
+        confirm_change_preview "$TITLE" "${PREVIEW[@]}" || { warn "已取消"; return 0; }
+    else
+        echo "  $TITLE"
+        printf '    %s\n' "${PREVIEW[@]}"
+        read -rp '  确认应用以上变更？(y/N): ' ANSWER || ANSWER=n
+        [[ "$ANSWER" =~ ^[yY]([eE][sS])?$ ]] || { warn "已取消"; return 0; }
+    fi
+    if bbr_tcp_commit "$CONFIG" "$MODE" "${BBR_SELECTED_GROUPS[@]}"; then
+        bbr_audit "TCP $MODE ${BBR_SELECTED_GROUPS[*]}" SUCCESS
+    else
+        bbr_audit "TCP $MODE ${BBR_SELECTED_GROUPS[*]}" FAILED
+        return 1
+    fi
+}
+
 bbr_tcp_set() {
     bbr_tcp_set_groups "$2" "$1"
 }
 
 # 多个分组在同一事务内写入：任一参数不支持或写入失败都整体回滚，不会只改一半。
 bbr_tcp_set_groups() {
-    local MODE="$1" GROUP CONFIG="" ORIGINAL_CONFIG RESTORE="" KEYS="" GROUP_KEYS KEY VALUE
-    shift
+    local CONFIG=""
+    [ ! -f "$SYSCTL_FILE" ] || CONFIG=$(cat "$SYSCTL_FILE") || return 1
+    bbr_tcp_commit "$CONFIG" "$@"
+}
+
+bbr_tcp_commit() {
+    local CONFIG="$1" MODE="$2" GROUP ORIGINAL_CONFIG RESTORE="" KEYS="" GROUP_KEYS KEY VALUE
+    shift 2
     case "$MODE" in on|off|system) ;; *) return 1 ;; esac
     [ "$#" -gt 0 ] || return 1
-    [ ! -f "$SYSCTL_FILE" ] || CONFIG=$(cat "$SYSCTL_FILE")
     ORIGINAL_CONFIG="$CONFIG"
     for GROUP in "$@"; do
         GROUP_KEYS=$(bbr_tcp_keys "$GROUP") || return 1
@@ -497,7 +599,7 @@ bbr_tcp_set_groups() {
             for KEY in $GROUP_KEYS; do
                 VALUE=0
                 if [ "$MODE" = on ]; then
-                    case "$GROUP" in TFO) VALUE=3 ;; *) VALUE=1 ;; esac
+                    VALUE=$(bbr_tcp_target "$GROUP")
                 fi
                 [ "$KEY" != net.ipv4.tcp_ecn_fallback ] || VALUE=1
                 CONFIG="${CONFIG}"$'\n'"${KEY} = ${VALUE}"
@@ -539,6 +641,8 @@ bbr_tcp_value_description() {
     # 只解释状态，不把“允许协商/按需探测”当成连接已实际使用该功能。
     # 含额外位标志或未来内核取值时保留原数字，不误判为关闭。
     case "$1:$2" in
+        net.ipv4.tcp_slow_start_after_idle:1) echo '已开启：空闲后重新慢启动' ;;
+        net.ipv4.tcp_slow_start_after_idle:0) echo '已关闭：空闲后保留拥塞窗口' ;;
         net.ipv4.tcp_fastopen:0) echo '已关闭' ;;
         net.ipv4.tcp_fastopen:1) echo '仅客户端开启' ;;
         net.ipv4.tcp_fastopen:2) echo '仅服务端开启' ;;
@@ -561,6 +665,7 @@ bbr_tcp_value_description() {
 
 bbr_tcp_recommendation() {
     case "$1" in
+        net.ipv4.tcp_slow_start_after_idle) echo '1（默认跟随系统，关闭后可能增加突发流量）' ;;
         net.ipv4.tcp_fastopen) echo '3（客户端 + 服务端；需应用支持）' ;;
         net.ipv4.tcp_ecn) echo '1（主动启用增强时；配合 fallback=1）' ;;
         net.ipv4.tcp_ecn_fallback) echo '1（允许异常回退；ECN 关闭时不生效）' ;;
@@ -572,7 +677,7 @@ bbr_tcp_recommendation() {
 bbr_tcp_status() {
     local GROUP KEY CURRENT SAVED BASE CONFIG=""
     [ ! -f "$SYSCTL_FILE" ] || CONFIG=$(cat "$SYSCTL_FILE")
-    for GROUP in TFO ECN MTU; do
+    for GROUP in TFO ECN MTU IDLE; do
         for KEY in $(bbr_tcp_keys "$GROUP"); do
             SAVED=$(bbr_config_value "$CONFIG" "$KEY" 2>/dev/null || echo 跟随系统)
             BASE=$(bbr_baseline_value "$KEY" 2>/dev/null || echo 未记录)
@@ -603,9 +708,11 @@ bbr_tcp_menu() {
         menu_item "2" "ECN + fallback"
         menu_item "3" "MTU 黑洞探测"
         menu_item "4" "一键推荐  ${DIM}TFO 3 · ECN 1 + fallback 1 · MTU 1${NC}"
+        menu_item "5" "空闲后慢启动（独立设置）"
         menu_pair "0" "返回上级" "00" "退出脚本" "$RED" "$RED"
-        menu_read CH '选择 [0-4]: ' || return 0
+        menu_read CH '选择 [0-5]: ' || return 0
         case "$CH" in
+            5) GROUP=IDLE ;;
             1) GROUP=TFO ;; 2) GROUP=ECN ;; 3) GROUP=MTU ;;
             4) bbr_tcp_apply_recommended; ui_pause; continue ;;
             0) return ;; 00) exit 0 ;; *) continue ;;
@@ -614,6 +721,7 @@ bbr_tcp_menu() {
             TFO) menu_item "1" "启用（推荐 3：客户端 + 服务端）" ;;
             ECN) menu_item "1" "启用（增强建议：ECN=1 + fallback=1）" ;;
             MTU) menu_item "1" "启用按需探测（推荐 1）" ;;
+            IDLE) menu_item "1" "开启空闲后慢启动（1）" ;;
         esac
         if [ "$GROUP" = ECN ]; then
             menu_item "2" "关闭 ECN（ECN=0；保留 fallback=1）"
@@ -624,6 +732,11 @@ bbr_tcp_menu() {
         menu_pair "0" "取消" "00" "退出脚本" "$RED" "$RED"
         menu_read ACTION '选择操作 [0-3]: ' || return 0
         case "$ACTION" in 1) MODE=on ;; 2) MODE=off ;; 3) MODE=system ;; *) continue ;; esac
+        if [ "$GROUP" = IDLE ]; then
+            bbr_tcp_change "$MODE" IDLE || warn "慢启动设置未应用"
+            ui_pause
+            continue
+        fi
         bbr_tcp_set "$GROUP" "$MODE" || warn "TCP 增强未应用，请查看上方原因"
         ui_pause
     done
@@ -809,7 +922,7 @@ bbr_restore_sysctl() {
                 T=$(sed -n "${CH}p" "$LIST_FILE")
                 CONFIG=$(cat "$T")
                 # 快照恢复运行值，同时保留“跟随系统”的退出管理偏好。
-                for GROUP in TFO ECN MTU; do
+                for GROUP in TFO ECN MTU IDLE $BBR_BASIC_GROUPS; do
                     if printf '%s\n' "$CONFIG" | grep -qx "# VPS_TOOLS_TCP_${GROUP}=system"; then
                         for KEY in $(bbr_tcp_keys "$GROUP"); do
                             if VALUE=$(bbr_config_value "$CONFIG" "$KEY" 2>/dev/null); then
@@ -878,6 +991,19 @@ bbr_apply_sysctl() (
         return 1
     fi
     bbr_ensure_baseline || return 1
+
+    # 可选项首次接管必须能恢复，旧安装没有记录时不猜测。
+    if [ -n "$APPLY_ONLY" ]; then
+        local OPT
+        for OPT in IDLE $BBR_BASIC_GROUPS; do
+            KEY=$(bbr_tcp_keys "$OPT")
+            printf '%s\n' "$APPLY_ONLY" | grep -Fxq "$KEY" || continue
+            if bbr_config_has_key "$CONFIG" "$KEY" && ! bbr_baseline_value "$KEY" >/dev/null; then
+                error "缺少 ${KEY} 的首次基线，已取消"
+                return 1
+            fi
+        done
+    fi
 
     # 已接管的 ECN 必须成对保持，换预设/内核后也不能只应用一半。
     if printf '%s\n' "$CONFIG" | grep -qx '# VPS_TOOLS_TCP_ECN=managed'; then
@@ -1925,7 +2051,8 @@ bbr_conntrack_menu() {
 
 # vm.swappiness 属于内存策略，不再写入网络调优配置（主脚本由 Swap 菜单管理）。
 bbr_generate_config() {
-    local RMEM=$1 WMEM=$2 PROFILE_NAME="${3:-default}" ENABLE_FORWARD="${4:-0}"
+    local RMEM=$1 WMEM=$2 PROFILE_NAME="${3:-default}" ENABLE_FORWARD="${4:-0}" BACKLOG
+    BACKLOG=$(bbr_queue_limit "$PROFILE_NAME" "${6:-standard}") || return 1
     local TCP_CONFIG NOTSENT="$BBR_NOTSENT_LOWAT"
     if [ "$#" -ge 5 ]; then
         TCP_CONFIG=$(bbr_tcp_config "$5") || return 1
@@ -1964,7 +2091,7 @@ EOF
 
 # ── 代理并发 ──
 net.core.somaxconn = 8192
-net.core.netdev_max_backlog = 16384
+net.core.netdev_max_backlog = ${BACKLOG}
 net.ipv4.tcp_max_syn_backlog = 8192
 net.ipv4.ip_local_port_range = ${BBR_SCENE_PORT_MIN} 65535
 net.ipv4.tcp_max_tw_buckets = 500000
@@ -2001,8 +2128,8 @@ EOF
 bbr_preflight() {
     ensure_sysctl || return 1
     if ! has_sysctl_write; then
-        error "当前容器无 sysctl 写入权限，无法应用配置"
-        echo -e "  ${DIM}需要宿主机开启 privileged 模式或 sysctl 白名单${NC}"
+        error "当前环境无 sysctl 写入权限，无法应用配置"
+        echo -e "  ${DIM}如使用容器，请检查宿主机的 sysctl 授权${NC}"
         return 1
     fi
     bbr_check_kernel || return 1
@@ -2053,13 +2180,35 @@ bbr_kernel_forwarding_confirm() {
     echo "$ANSWER" | grep -qiE '^y(es)?$'
 }
 
+bbr_queue_limit() {
+    case "$2:$1" in
+        scene:line_landing) echo 4096 ;;
+        scene:landing) echo 8192 ;;
+        scene:relay|standard:*) echo 16384 ;;
+        *) return 1 ;;
+    esac
+}
+
 bbr_confirm_apply() {
+    local QUEUE=standard LIMIT CH
     local RMEM=$1 WMEM=$2 LABEL_MODE=$3 LABEL_BUF=$4 PROFILE_NAME="${5:-default}" ENABLE_FORWARD=0
 
     bbr_preflight || return 1
     case "$PROFILE_NAME" in
         relay|landing|line_landing)
             echo ""
+            LIMIT=$(bbr_queue_limit "$PROFILE_NAME" scene) || return 1
+            if [ "$LIMIT" != 16384 ]; then
+                echo "  接收队列 netdev_max_backlog，较小的队列可能增加突发丢包。"
+                menu_item "1" "常规 16384（默认）"
+                menu_item "2" "场景试验档 $LIMIT"
+                menu_pair "0" "返回上级" "00" "退出脚本" "$RED" "$RED"
+                menu_read CH '选择接收队列 [1-2，默认 1]: ' || return 0
+                case "$CH" in
+                    1|"") ;; 2) QUEUE=scene ;; 0) return 0 ;;
+                    *) warn "无效选项，取消应用"; return 1 ;;
+                esac
+            fi
             bbr_kernel_forwarding_confirm && ENABLE_FORWARD=1
             ;;
     esac
@@ -2074,6 +2223,7 @@ bbr_confirm_apply() {
     case "$PROFILE_NAME" in
         relay|landing|line_landing)
             local RESERVED; RESERVED=$(bbr_reserved_ports_value)
+            echo "  接收队列 netdev_max_backlog  $(sysctl -n net.core.netdev_max_backlog 2>/dev/null || echo 不可读) → $(bbr_queue_limit "$PROFILE_NAME" "$QUEUE")"
             echo -e "  保留端口     : ${BOLD}${RESERVED:-无（未检测到 ${BBR_SCENE_PORT_MIN} 以上的监听端口）}${NC}"
             [ "$ENABLE_FORWARD" = 1 ] \
                 && echo -e "  内核转发     : ${BOLD}启用${NC}" \
@@ -2104,14 +2254,18 @@ bbr_confirm_apply() {
 
     local CONFIG ORIGINAL_CONFIG=""
     [ ! -f "$SYSCTL_FILE" ] || ORIGINAL_CONFIG=$(cat "$SYSCTL_FILE")
-    CONFIG=$(bbr_generate_config "$RMEM" "$WMEM" "$PROFILE_NAME" "$ENABLE_FORWARD" "$ORIGINAL_CONFIG") || return 1
+    CONFIG=$(bbr_generate_config "$RMEM" "$WMEM" "$PROFILE_NAME" "$ENABLE_FORWARD" "$ORIGINAL_CONFIG" "$QUEUE") || return 1
     ! bbr_conntrack_wanted "$PROFILE_NAME" "$ENABLE_FORWARD" \
         || ensure_conntrack_module \
         || warn "无法预加载 nf_conntrack，将按内核实际支持情况应用"
-    bbr_apply_sysctl "$CONFIG" ask '' '' '' "$ORIGINAL_CONFIG" || {
+    local REQUIRED=""
+    [ "$QUEUE" != scene ] || REQUIRED=net.core.netdev_max_backlog
+    bbr_apply_sysctl "$CONFIG" ask '' "$REQUIRED" '' "$ORIGINAL_CONFIG" || {
+        bbr_audit "BBR $PROFILE_NAME 队列 $QUEUE" FAILED
         error "BBR TCP 调优配置应用失败"
         return 1
     }
+    bbr_audit "BBR $PROFILE_NAME 队列 $QUEUE" SUCCESS
     bbr_handoff_swappiness "$ORIGINAL_CONFIG"
     bbr_conntrack_sync_persistence
     bbr_refresh_root_qdisc
@@ -2960,9 +3114,9 @@ bbr_sysctl_drift() {
     [ "$FOUND" -ne 0 ] || echo "  已保存参数与当前运行值一致。"
 }
 
-bbr_network_counters() {
-    local FILE FOUND=0
-    echo "  TCP 累计计数（当前网络命名空间；不是本次调优的增量）："
+# 输出“名称 数值”，累计诊断和时间窗口采样共用同一解析器。
+bbr_counter_snapshot() {
+    local FILE
     for FILE in "$BBR_PROC_NET/snmp" "$BBR_PROC_NET/netstat"; do
         [ -r "$FILE" ] || continue
         awk '
@@ -2970,24 +3124,135 @@ bbr_network_counters() {
                 if ($2 !~ /^[0-9-]+$/) { for(i=2;i<=NF;i++) names[$1,i]=$i; next }
                 for(i=2;i<=NF;i++) {
                     name=names[$1,i]
-                    if(name ~ /^(OutSegs|RetransSegs|TCPSynRetrans|TCPTimeouts|ListenOverflows|ListenDrops|TCPFastOpenActive|TCPFastOpenActiveFail|TCPFastOpenPassive|TCPFastOpenPassiveFail)$/)
-                        printf "    %s: %s\n", name, $i
+                    if(name ~ /^(OutSegs|RetransSegs|TCPSynRetrans|TCPTimeouts|ListenOverflows|ListenDrops|TCPFastOpenActive|TCPFastOpenActiveFail|TCPFastOpenPassive|TCPFastOpenPassiveFail)$/ && $i ~ /^[0-9]+$/)
+                        print name, $i
                 }
             }
-        ' "$FILE"
-        FOUND=1
+        ' "$FILE" 2>/dev/null || true
     done
-    [ "$FOUND" -eq 1 ] || echo "    不可用（缺少 /proc/net 计数文件）"
     if [ -r "$BBR_PROC_NET/softnet_stat" ]; then
         awk '
             function hex(s, n,i) { n=0; s=tolower(s); for(i=1;i<=length(s);i++) n=n*16+index("0123456789abcdef",substr(s,i,1))-1; return n }
-            NF>=3 {drops+=hex($2); squeezed+=hex($3); rows++}
-            END {if(rows) printf "  softnet 累计: 接收队列丢包 %.0f / 轮询预算耗尽 %.0f\n", drops, squeezed}
-        ' "$BBR_PROC_NET/softnet_stat"
-        echo "  softnet 的可见范围随内核/容器变化；累计值不能直接归因于 BBR。"
-    else
-        echo "  softnet 计数不可用。"
+            NF>=3 && $2~/^[0-9a-fA-F]+$/ && $3~/^[0-9a-fA-F]+$/ {drops+=hex($2); squeezed+=hex($3); rows++}
+            END {if(rows && rows==NR) printf "SoftDrops %.0f\nSoftSqueeze %.0f\n", drops, squeezed}
+        ' "$BBR_PROC_NET/softnet_stat" 2>/dev/null || true
     fi
+}
+
+bbr_network_counters() {
+    echo "  TCP 累计计数（当前网络命名空间）："
+    bbr_counter_snapshot | awk '
+        $1=="SoftDrops" {drops=$2; next}
+        $1=="SoftSqueeze" {print "  softnet 累计: 接收队列丢包 " drops " / 轮询预算耗尽 " $2; next}
+        {print "    " $1 ": " $2}
+        END {if(!NR) print "  不可用（缺少计数文件）"}
+    '
+    echo "  softnet 的可见范围随内核和容器变化，累计值不能直接归因于 BBR。"
+}
+
+bbr_sample_snapshot() {
+    local KEY VALUE
+    bbr_counter_snapshot
+    for KEY in count max; do
+        VALUE=$(cat "$BBR_PROC_SYS/net/netfilter/nf_conntrack_$KEY" 2>/dev/null) || continue
+        case "$VALUE" in ''|*[!0-9]*) continue ;; esac
+        echo "ct_$KEY $VALUE"
+    done
+    if [ -r "$BBR_MEMINFO" ]; then
+        awk '$1=="MemAvailable:" && $2~/^[0-9]+$/ {print "Available", $2}' "$BBR_MEMINFO" 2>/dev/null || true
+    fi
+}
+
+# 每个窗口分别计算增量，计数器回退或字段缺失时不推测数值。
+bbr_sample_report() {
+    printf '%s\n' "$1" WINDOW "$2" WINDOW "${3:-}" WINDOW "${4:-}" |
+    LC_ALL=C awk -v compare="${3:+yes}" '
+        $1=="WINDOW" {slot++; next}
+        NF==2 && $2~/^[0-9]+$/ {val[slot+0,$1]=$2}
+        function delta(i,k) {
+            if(!((i,k) in val) || !((i+1,k) in val) || val[i+1,k]+0 < val[i,k]+0) return -1
+            return val[i+1,k]-val[i,k]
+        }
+        function num(n) {return n<0 ? "--" : sprintf("%.0f",n)}
+        function ratio(a,b) {return a<0 || b<=0 ? "--" : sprintf("%.2f%%",100*a/b)}
+        function tfo(i,k,ok,bad) {
+            ok=delta(i,k); bad=delta(i,k "Fail")
+            return bad<0 ? "--" : ratio(ok,ok+bad)
+        }
+        function load(i) {
+            if(!((i,"ct_count") in val) || !((i,"ct_max") in val)) return "--"
+            return ratio(val[i,"ct_count"],val[i,"ct_max"])
+        }
+        function metrics(i,n) {
+            m[i,1]=ratio(delta(i,"RetransSegs"),delta(i,"OutSegs"))
+            m[i,2]=num(delta(i,"RetransSegs"))
+            m[i,3]=num(delta(i,"TCPSynRetrans"))
+            m[i,4]=num(delta(i,"TCPTimeouts"))
+            m[i,5]=num(delta(i,"SoftDrops"))
+            m[i,6]=num(delta(i,"SoftSqueeze"))
+            m[i,7]=num(delta(i,"ListenOverflows"))
+            m[i,8]=num(delta(i,"ListenDrops"))
+            m[i,9]=tfo(i,"TCPFastOpenActive")
+            m[i,10]=tfo(i,"TCPFastOpenPassive")
+            m[i,11]=load(i) " → " load(i+1)
+            m[i,12]=((i,"Available") in val && (i+1,"Available") in val) ? sprintf("%+.2f MiB",(val[i+1,"Available"]-val[i,"Available"])/1024) : "--"
+            m[i,13]=num(delta(i,"OutSegs"))
+        }
+        END {
+            split("TCP重传比例 TCP重传段 SYN重传 TCP超时 接收队列丢包 轮询预算耗尽 监听队列溢出 监听丢弃 TFO主动成功率 TFO被动成功率 conntrack占用 可用内存变化 TCP发出段",label)
+            metrics(0)
+            if(compare) metrics(2)
+            for(j=1;j<=13;j++)
+                print "  " label[j] "  " m[0,j] (compare ? "  |  " m[2,j] : "")
+        }
+    '
+    echo "  重传比例按 RetransSegs / OutSegs 估算，TFO 按成功 /（成功 + 失败）估算。"
+    echo "  -- 表示缺少数据、计数回退或分母为零。请在相近负载下对比。"
+}
+
+bbr_sample_window() {
+    local MODE=$1 START END
+    START=$(bbr_sample_snapshot)
+    [ -n "$START" ] || { warn "没有可读的采样数据"; return 1; }
+    echo "  正在采样 60 秒，请保持正常业务流量。"
+    sleep 60 || { warn "采样中断"; return 1; }
+    END=$(bbr_sample_snapshot)
+    [ -n "$END" ] || { warn "无法读取结束数据"; return 1; }
+    if [ "$MODE" = before ]; then
+        BBR_SAMPLE_BEFORE="$START"
+        BBR_SAMPLE_END="$END"
+        echo "  已记录调优前 60 秒。可返回调优，再进入诊断对比。"
+        bbr_sample_report "$START" "$END"
+    else
+        echo "  调优前 60 秒  |  调优后 60 秒"
+        bbr_sample_report "$BBR_SAMPLE_BEFORE" "$BBR_SAMPLE_END" "$START" "$END"
+    fi
+}
+
+bbr_diagnostic_menu() {
+    local CH
+    while true; do
+        bbr_diagnose
+        menu_item "1" "应用 TCP 基础推荐值（预览差异）"
+        menu_item "2" "恢复已管理的基础项到首次基线"
+        menu_item "3" "记录调优前 60 秒（仅本次会话）"
+        menu_item "4" "采样调优后 60 秒并对比"
+        menu_pair "0" "返回上级" "00" "退出脚本" "$RED" "$RED"
+        menu_read CH '选择诊断操作 [0-4]: ' || return 0
+        case "$CH" in
+            0|"") return 0 ;;
+            1) bbr_tcp_change on $BBR_BASIC_GROUPS || warn "基础设置未应用" ;;
+            2) bbr_tcp_change system $BBR_BASIC_GROUPS || warn "基础设置未恢复" ;;
+            3) bbr_sample_window before || true ;;
+            4) if [ -n "$BBR_SAMPLE_BEFORE" ]; then
+                   bbr_sample_window after || true
+               else
+                   warn "请先选 3 记录调优前数据"
+               fi ;;
+            *) warn "无效选项" ;;
+        esac
+        ui_pause
+    done
 }
 
 bbr_diagnose() {
@@ -3049,6 +3314,8 @@ bbr_diagnose() {
     bbr_sysctl_conflicts
     echo ""
     bbr_network_counters
+    echo ""
+    bbr_basic_status
     if [ -f "$SYSCTL_FILE" ] && grep -q '^# skipped unsupported:' "$SYSCTL_FILE"; then
         warn "检测到不支持的 sysctl 参数已被注释："
         grep '^# skipped unsupported:' "$SYSCTL_FILE" | sed 's/^/    /'
@@ -3056,9 +3323,9 @@ bbr_diagnose() {
 }
 
 bbr_menu() {
-    # 进入时检测一次 sysctl 写入权限
+    # 浏览菜单和诊断时不写回内核参数。应用时再做权限探测。
     local _BBR_NO_SYSCTL=0
-    if ! ensure_sysctl || ! has_sysctl_write; then
+    if [ ! -w "$(bbr_sysctl_path net.ipv4.tcp_congestion_control)" ]; then
         _BBR_NO_SYSCTL=1
     fi
     [ ! -s "$TC_STATE_FILE" ] || bbr_tc_reconcile_saved || true
@@ -3068,8 +3335,8 @@ bbr_menu() {
         if [ "$_BBR_NO_SYSCTL" -eq 1 ]; then
             echo ""
             echo -e "  ${RED}${BOLD}⚠ 当前环境无 sysctl 写入权限${NC}"
-            echo -e "  ${DIM}检测为无特权容器（unprivileged container）${NC}"
-            echo -e "  ${DIM}sysctl 参数由宿主机控制，无法在容器内修改${NC}"
+            echo -e "  ${DIM}当前环境下无法写入拥塞控制参数${NC}"
+            echo -e "  ${DIM}可进入诊断查看 TCP 状态或采样${NC}"
             echo -e "  ${DIM}请联系 VPS 提供商开启 sysctl 权限，或使用 KVM/独立VPS${NC}"
         fi
         echo ""
@@ -3078,12 +3345,12 @@ bbr_menu() {
         menu_item "1" "智能向导  ${DIM}推荐${NC}"
         menu_pair "2" "自动配置" "3" "手动配置"
         menu_pair "4" "限速设置" "5" "initcwnd 设置"
-        menu_item "9" "TCP 增强（TFO / ECN / MTU）"
+        menu_item "9" "TCP 增强（TFO / ECN / MTU / 空闲慢启动）"
         menu_item "c" "conntrack 调优  ${DIM}转发 / NAT 连接表${NC}"
         echo ""
         menu_group "维护"
         menu_pair "6" "备份 TCP 配置" "7" "还原 TCP 配置"
-        menu_item "8" "BBR 诊断"
+        menu_item "8" "BBR 诊断 / 基础检查 / 60 秒对比"
         menu_pair "0" "返回主菜单" "00" "退出脚本" "$RED" "$RED"
         menu_div
         echo ""
@@ -3097,7 +3364,7 @@ bbr_menu() {
             5) bbr_menu_initcwnd ;;
             6) bbr_backup_sysctl ;;
             7) bbr_restore_sysctl ;;
-            8) bbr_diagnose ;;
+            8) bbr_diagnostic_menu; continue ;;
             9) bbr_tcp_menu ;;
             c|C) bbr_conntrack_menu ;;
             0) return ;;
