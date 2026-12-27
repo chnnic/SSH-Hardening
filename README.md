@@ -1,4 +1,4 @@
-# VPS 开荒脚本 V3.13.19
+# VPS 开荒脚本 V3.13.20
 
 > **银趴火山帮** 出品 · SSH · BBR · DDNS · Caddy · Firewall · NFT 转发
 
@@ -16,7 +16,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ### 离线安装包
 
-适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.19** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
+适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.20** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
 
 **方式一：中国内地 VPS 通过加速链接直接下载**
 
@@ -24,12 +24,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ```bash
 cd /root
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.19/vps-tools-offline-V3.13.19.tar.gz
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.19/vps-tools-offline-V3.13.19.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.19.tar.gz.sha256
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.20/vps-tools-offline-V3.13.20.tar.gz
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.20/vps-tools-offline-V3.13.20.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.20.tar.gz.sha256
 ```
 
-也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.19/vps-tools-offline-V3.13.19.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.19/vps-tools-offline-V3.13.19.tar.gz.sha256)。
+也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.20/vps-tools-offline-V3.13.20.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.20/vps-tools-offline-V3.13.20.tar.gz.sha256)。
 
 > 加速服务由第三方提供，可用性取决于当地网络；若不可用，请使用下方直连下载后上传的方式。SHA256 用于完整性核验；包和校验文件都来自同一镜像时，不能独立证明来源可信，安全要求较高时应从 GitHub 或其他可信渠道另行获取校验值。校验失败时不要继续安装。
 
@@ -38,24 +38,24 @@ sha256sum -c vps-tools-offline-V3.13.19.tar.gz.sha256
 先在一台可以访问 GitHub 的电脑或跳板机下载：
 
 ```bash
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.19/vps-tools-offline-V3.13.19.tar.gz
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.19/vps-tools-offline-V3.13.19.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.19.tar.gz.sha256
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.20/vps-tools-offline-V3.13.20.tar.gz
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.20/vps-tools-offline-V3.13.20.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.20.tar.gz.sha256
 ```
 
 再通过 `scp`、SFTP 或 WinSCP 将两个文件传到 VPS。Linux/macOS 示例：
 
 ```bash
-scp vps-tools-offline-V3.13.19.tar.gz* root@你的VPS地址:/root/
+scp vps-tools-offline-V3.13.20.tar.gz* root@你的VPS地址:/root/
 ```
 
 方式一直接下载或方式二上传完成后，确认两个文件都在 VPS 的 `/root` 目录，登录 VPS 后离线安装：
 
 ```bash
 cd /root
-sha256sum -c vps-tools-offline-V3.13.19.tar.gz.sha256
-tar -xzf vps-tools-offline-V3.13.19.tar.gz
-cd vps-tools-offline-V3.13.19
+sha256sum -c vps-tools-offline-V3.13.20.tar.gz.sha256
+tar -xzf vps-tools-offline-V3.13.20.tar.gz
+cd vps-tools-offline-V3.13.20
 bash install.sh
 v
 ```
@@ -259,6 +259,21 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 - 从 V3.12.6 升级若遇到遗留的 `.lock` **目录**，脚本会明确提示：确认旧进程已结束后，手动 `rmdir /etc/sysctl.d/99-vps-bbr.conf.lock` 再重试；不会擅自删除无法辨认所有者的旧锁
 - 旧内核参数或已消失接口的恢复项会提示后跳过；仍然存在的恢复项若无权限则失败回滚。预设生成使用一致的配置快照，提交时发现其他操作已更改配置会取消并提示重试
 
+**BBR 诊断与对比（菜单 `8`）**
+
+- 同时查看默认 qdisc 和 `tc -s qdisc` 显示的实际网卡队列；现代内核在其他队列下可使用 TCP 内部 pacing
+- 比较已保存与运行参数；按文件名优先级过滤被屏蔽的 sysctl 文件，列出重复/不同值的来源及行号（包括简单通配符线索），不修改其他配置
+- 显示 TCP 重传、SYN 重传、超时、监听队列溢出及 softnet 丢包/预算耗尽累计计数。计数不是本次调优的增量，也不能单凭累计值归因于 BBR
+- 进入诊断只读取状态。检查时间戳、SACK、DSACK、窗口缩放、接收缓冲自动调整（建议均为 `1`）、`tcp_no_metrics_save`（`0`）和 `tcp_reordering`（`3`）。自定义值可能有意设置，请先核对用途。
+- `1` 预览差异并确认，只接管可读且偏离建议的基础项。`2` 预览并恢复这些项的首次基线，退出管理。缺少基线时拒绝猜测。切换预设保留已确认的选择。
+- `3` 记录调优前 60 秒，返回调优后再进入 `8 → 4`，在相近负载下采样 60 秒并左右对照。重选 `3` 会替换前一次记录，退出脚本即清空。采样不主动发流量。
+- 对比 TCP 重传段数与发出段数之比、SYN 重传、超时、接收队列丢包、轮询预算耗尽、监听溢出和丢弃、主动与被动 TFO 成功率估算、conntrack 占用和可用内存变化。缺失、计数回退或分母为零显示 `--`。TCP 与 conntrack 取自当前网络命名空间，softnet 和内存可能反映宿主机负载。重传比例不能直接当作链路丢包率。
+
+**可选参数**
+
+- TCP 增强 `5` 可单独开启或关闭空闲后慢启动，或恢复首次基线。默认跟随系统，`4` 一键推荐不改此项。关闭可能增大空闲后突发流量。
+- 智能向导和手动配置的代理场景保留 `net.core.netdev_max_backlog=16384` 默认值。落地机可试用 `8192`，线路落地机可试用 `4096`，中转机仍用 `16384`。每次应用落地场景时选择，回车使用常规档。较小的队列可能增加突发丢包，建议对比实测。监听和 SYN 队列上限仍为 `8192`。
+
 **TCP 增强（BBR 菜单 → `9`）：**
 - TFO、ECN + fallback、MTU 黑洞探测分别提供启用、关闭、恢复首次基线并退出管理
 - `4` 一键推荐：同时设置 TFO=`3`、ECN=`1` + fallback=`1`、MTU=`1`；先列出每项当前值与目标值再确认，三项在同一事务内写入，任一参数不支持或写入失败都整体回滚
@@ -275,12 +290,6 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 - 写入 BBR 配置文件 `/etc/sysctl.d/99-vps-bbr.conf`，只替换 conntrack 三项、保留其余参数；记录首次基线，可用「还原 TCP 配置」恢复；开机预加载 `nf_conntrack` 并按 `max / 4` 设置哈希桶
 - NFT 转发和 iptables 本地转发在规则生效后（以及进入 NFT 菜单时）自动调用此功能；已是推荐值时不做任何改动
 - BBR 状态栏和 NFT 菜单显示 conntrack 使用率（如 `7480 / 7680（97%）`），超过 90% 或上限偏小时提示
-
-**诊断（BBR 菜单 → `8`）：**
-- 同时查看默认 qdisc 和 `tc -s qdisc` 显示的实际网卡队列；现代内核在其他队列下可使用 TCP 内部 pacing
-- 比较已保存与运行参数；按文件名优先级过滤被屏蔽的 sysctl 文件，列出重复/不同值的来源及行号（包括简单通配符线索），不修改其他配置
-- 显示 TCP 重传、SYN 重传、超时、监听队列溢出及 softnet 丢包/预算耗尽累计计数。计数不是本次调优的增量，也不能单凭累计值归因于 BBR
-- 诊断只读，sysctl 写权限采用文件权限检查，实际写入是否获准仍由内核/容器决定
 
 **其他功能：**
 - tc 限速（200M / 500M / 780M / 1G / 2G / 自定义）：`htb` 聚合整形 + `fq` 叶子保留 BBR pacing；兼容不可直接删除的默认 `mq`；默认拒绝外部 QoS，输入精确确认词后可接管或删除 `tbf` / CAKE / HTB 等 root qdisc，操作前诊断快照保存到 `/var/lib/vps-tools/tc-backups/`
@@ -781,6 +790,7 @@ tests/smoke.sh
 
 | 版本 | 主要变更 |
 |------|---------|
+| **V3.13.20** | BBR 诊断新增七项 TCP 基础检查、按差异修复与基线恢复、两段 60 秒采样对比。空闲慢启动可单独设置，落地和线路落地可选接收队列档位，保留原有默认值。 |
 | **V3.13.19** | 一键 DD 在输入清盘确认词、收集 SSH 凭据及下载工具前检查 Secure Boot。启用时停止并提示处理方法，Hyper-V 额外提示宿主机设置。 |
 | **V3.13.18** | Armbian/ophub 内核页新增 ophub/kernel stable 最新 6.12 检查。确认后调用 `armbian-update`，固定目标版本、自动备份当前内核、检查引导文件，核验备份和板卡引导文件后由用户手动重启。 |
 | **V3.13.17** | Armbian/ophub 内核会被识别为板卡专用内核。脚本不再刷新 APT 或安装 Debian 内核，提示使用 Armbian/ophub 官方工具管理，避免覆盖专用引导配置。 |

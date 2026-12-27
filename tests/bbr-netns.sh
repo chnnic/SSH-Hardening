@@ -97,4 +97,24 @@ cp "$SYSCTL_FILE" "$TMP/original.conf"
 ip -6 route show default dev eth0 | grep -q 'via fe80::1234' || fail 'rollback purged RA route'
 cmp -s "$SYSCTL_FILE" "$TMP/original.conf" || fail 'failed transaction changed persistent config'
 grep -q '本次运行参数修改已回滚' "$TMP/rollback.log" || { cat "$TMP/rollback.log"; fail 'rollback was incomplete'; }
+# Exercise the real per-netns idle toggle and sample kernel counters across loopback traffic.
+IDLE=$(sysctl -n net.ipv4.tcp_slow_start_after_idle)
+MODE=off
+[ "$IDLE" != 0 ] || MODE=on
+bbr_tcp_set IDLE "$MODE" >/dev/null
+[ "$(sysctl -n net.ipv4.tcp_slow_start_after_idle)" != "$IDLE" ] || fail 'idle toggle ineffective'
+bbr_tcp_set IDLE system >/dev/null
+[ "$(sysctl -n net.ipv4.tcp_slow_start_after_idle)" = "$IDLE" ] || fail 'idle baseline not restored'
+START=$(bbr_sample_snapshot)
+python3 - <<'TRAFFIC'
+import socket
+with socket.socket() as server:
+    server.bind(('127.0.0.1', 0))
+    server.listen()
+    with socket.create_connection(server.getsockname()) as client, server.accept()[0] as peer:
+        client.sendall(b'bbr')
+        assert peer.recv(3) == b'bbr'
+TRAFFIC
+RESULT=$(bbr_sample_report "$START" "$(bbr_sample_snapshot)")
+grep -Eq 'TCP发出段  [1-9][0-9]*' <<< "$RESULT" || fail 'no real TCP counter delta'
 echo 'BBR real-kernel network namespace tests passed.'
