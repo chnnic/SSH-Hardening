@@ -4,10 +4,20 @@
 
 dns_resolv_path() { printf '%s\n' /etc/resolv.conf; }
 
+# 长 DNS 列表会按终端列宽折行，统一还原每个作用域的一行。
+dns_resolved_read() {
+    local RAW
+    RAW=$(LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat COLUMNS=4096 "${DNS_RESOLVECTL_BIN:-resolvectl}" "$@" 2>/dev/null) || return 1
+    printf '%s\n' "$RAW" | awk '
+        /^[[:space:]]+/ && line { $1=$1; line=line " " $0; next }
+        { if (line) print line; line=$0 }
+        END { if (line) print line }'
+}
+
 # 只合并列表和顺序都相同的作用域，保留 VPN 等网卡各自的 DNS。
 dns_resolved_groups() {
     local DATA
-    DATA=$(LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat "${DNS_RESOLVECTL_BIN:-resolvectl}" dns 2>/dev/null) || return 1
+    DATA=$(dns_resolved_read dns) || return 1
     printf '%s\n' "$DATA" | awk '
         /^(Global|Link [0-9]+ \(.*\)):[[:space:]]+/ {
             scope="全局"
@@ -130,7 +140,7 @@ dns_systemd_resolved_link_match() {
     local IFACE="$1" ALL_DNS="$2" ACTUAL EXPECTED
     local RESOLVECTL_BIN="${DNS_RESOLVECTL_BIN:-resolvectl}"
     command -v "$RESOLVECTL_BIN" >/dev/null 2>&1 || return 1
-    ACTUAL=$("$RESOLVECTL_BIN" dns "$IFACE" 2>/dev/null | awk -F': ' 'NF > 1 { print $2; exit }')
+    ACTUAL=$(dns_resolved_read dns "$IFACE" | awk -F': ' 'NF > 1 { print $2; exit }')
     EXPECTED="$ALL_DNS"
     [ "$ACTUAL" = "$EXPECTED" ]
 }
@@ -209,8 +219,8 @@ dns_rollback_commands() {
     if dns_systemd_resolved_linked "$RESOLV"; then
         IFACE=$(default_iface)
         if [ -n "$IFACE" ]; then
-            OLD_DNS=$(resolvectl dns "$IFACE" 2>/dev/null | awk -F': ' 'NF > 1 { print $2; exit }')
-            OLD_DOMAIN=$(resolvectl domain "$IFACE" 2>/dev/null | awk -F': ' 'NF > 1 { print $2; exit }')
+            OLD_DNS=$(dns_resolved_read dns "$IFACE" | awk -F': ' 'NF > 1 { print $2; exit }')
+            OLD_DOMAIN=$(dns_resolved_read domain "$IFACE" | awk -F': ' 'NF > 1 { print $2; exit }')
             if [ -n "$OLD_DNS" ]; then
                 # shellcheck disable=SC2086 # 多个 DNS 需要拆成多个参数
                 printf 'resolvectl dns %q' "$IFACE"; printf ' %q' $OLD_DNS; printf ' >/dev/null 2>&1 || true\n'
@@ -372,6 +382,7 @@ dns_write() {
 dns_menu() {
     while true; do
         print_header "DNS 优化"
+        dns_dot_status
         dns_show_current "  当前 DNS"
         echo ""
 
@@ -415,10 +426,18 @@ dns_menu() {
         fi
         menu_div
         menu_item "7" "手动编辑 DNS 配置"
+        menu_item "8" "加密 DNS（DoT）· 启用或更换上游" "$CYAN"
+        menu_item "9" "切换到普通 DNS"
         menu_pair "0" "返回主菜单" "00" "退出脚本" "$RED" "$RED"
         menu_div
         echo ""
-        menu_read CH '选择 DNS [0-7]: ' || return 0
+        menu_read CH '选择 DNS [0-9]: ' || return 0
+
+        if [[ "$CH" = [1-7] ]] && dns_dot_configured; then
+            warn "存在加密 DNS 配置。请用 8 更换加密上游，或用 9 切回普通模式后再修改。"
+            ui_pause
+            continue
+        fi
 
         case "$CH" in
             1) dns_write "1.1.1.1 1.0.0.1" "2606:4700:4700::1111 2606:4700:4700::1001" "$HAS_V6" ;;
@@ -452,6 +471,8 @@ dns_menu() {
                     audit_action "手动编辑DNS配置失败" FAILED
                 fi
                 ;;
+            8) dns_dot_menu; continue ;;
+            9) dns_dot_switch "" || true ;;
             0) return ;;
             00) safe_clear; echo -e "${GREEN}已退出。${NC}"; exit 0 ;;
             *) warn "无效选项"; sleep 1; continue ;;

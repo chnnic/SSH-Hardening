@@ -15,6 +15,7 @@ PARTS=(
     src/modules/firewall.sh
     src/modules/ssh-menu.sh
     src/modules/dns.sh
+    src/modules/dns-dot.sh
     src/modules/mirrors.sh
     src/modules/ip.sh
     src/modules/caddy.sh
