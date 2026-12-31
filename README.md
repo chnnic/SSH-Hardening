@@ -1,4 +1,4 @@
-# VPS 开荒脚本 V3.13.20
+# VPS 开荒脚本 V3.13.21
 
 > **银趴火山帮** 出品 · SSH · BBR · DDNS · Caddy · Firewall · NFT 转发
 
@@ -16,7 +16,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ### 离线安装包
 
-适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.20** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
+适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.21** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
 
 **方式一：中国内地 VPS 通过加速链接直接下载**
 
@@ -24,12 +24,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ```bash
 cd /root
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.20/vps-tools-offline-V3.13.20.tar.gz
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.20/vps-tools-offline-V3.13.20.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.20.tar.gz.sha256
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.21/vps-tools-offline-V3.13.21.tar.gz
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.21/vps-tools-offline-V3.13.21.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.21.tar.gz.sha256
 ```
 
-也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.20/vps-tools-offline-V3.13.20.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.20/vps-tools-offline-V3.13.20.tar.gz.sha256)。
+也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.21/vps-tools-offline-V3.13.21.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.21/vps-tools-offline-V3.13.21.tar.gz.sha256)。
 
 > 加速服务由第三方提供，可用性取决于当地网络；若不可用，请使用下方直连下载后上传的方式。SHA256 用于完整性核验；包和校验文件都来自同一镜像时，不能独立证明来源可信，安全要求较高时应从 GitHub 或其他可信渠道另行获取校验值。校验失败时不要继续安装。
 
@@ -38,24 +38,24 @@ sha256sum -c vps-tools-offline-V3.13.20.tar.gz.sha256
 先在一台可以访问 GitHub 的电脑或跳板机下载：
 
 ```bash
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.20/vps-tools-offline-V3.13.20.tar.gz
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.20/vps-tools-offline-V3.13.20.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.20.tar.gz.sha256
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.21/vps-tools-offline-V3.13.21.tar.gz
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.21/vps-tools-offline-V3.13.21.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.21.tar.gz.sha256
 ```
 
 再通过 `scp`、SFTP 或 WinSCP 将两个文件传到 VPS。Linux/macOS 示例：
 
 ```bash
-scp vps-tools-offline-V3.13.20.tar.gz* root@你的VPS地址:/root/
+scp vps-tools-offline-V3.13.21.tar.gz* root@你的VPS地址:/root/
 ```
 
 方式一直接下载或方式二上传完成后，确认两个文件都在 VPS 的 `/root` 目录，登录 VPS 后离线安装：
 
 ```bash
 cd /root
-sha256sum -c vps-tools-offline-V3.13.20.tar.gz.sha256
-tar -xzf vps-tools-offline-V3.13.20.tar.gz
-cd vps-tools-offline-V3.13.20
+sha256sum -c vps-tools-offline-V3.13.21.tar.gz.sha256
+tar -xzf vps-tools-offline-V3.13.21.tar.gz
+cd vps-tools-offline-V3.13.21
 bash install.sh
 v
 ```
@@ -330,6 +330,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 ### 5. DNS 优化
 
 启动时自动检测 IPv4/IPv6，无 IPv6 的机器只显示 IPv4 选项。
+
+使用 `systemd-resolved` 时，菜单、变更预览和保存结果会通过 `resolvectl dns` 读取全局和各网卡的上游地址。列表及顺序相同的网卡会合并显示。若查询失败，界面会回退到 `/etc/resolv.conf`，并将 `127.0.0.53` 或 `127.0.0.54` 标为本地解析入口。其他系统继续显示文件中的 DNS 地址。
 
 | 选项 | IPv4 | IPv6 |
 |------|------|------|
@@ -790,6 +792,7 @@ tests/smoke.sh
 
 | 版本 | 主要变更 |
 |------|---------|
+| **V3.13.21** | 修复 DNS 菜单、变更预览和保存结果只显示 `127.0.0.53` 的问题。按全局和网卡显示上游 DNS，地址及顺序相同时合并显示。 |
 | **V3.13.20** | BBR 诊断新增七项 TCP 基础检查、按差异修复与基线恢复、两段 60 秒采样对比。空闲慢启动可单独设置，落地和线路落地可选接收队列档位，保留原有默认值。 |
 | **V3.13.19** | 一键 DD 在输入清盘确认词、收集 SSH 凭据及下载工具前检查 Secure Boot。启用时停止并提示处理方法，Hyper-V 额外提示宿主机设置。 |
 | **V3.13.18** | Armbian/ophub 内核页新增 ophub/kernel stable 最新 6.12 检查。确认后调用 `armbian-update`，固定目标版本、自动备份当前内核、检查引导文件，核验备份和板卡引导文件后由用户手动重启。 |

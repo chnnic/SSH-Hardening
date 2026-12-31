@@ -90,6 +90,63 @@ common_software_menu <<< $'1 00\n0' >/dev/null
 common_software_menu <<< $'1,0\n0' >/dev/null
 common_software_menu <<< $'1\t00\n0' >/dev/null
 
+# Reproduce resolved stub mode without touching the host resolver or network.
+(
+    mkdir -p "$TMP/run/systemd/resolve"
+    printf 'nameserver 127.0.0.53\n' > "$TMP/run/systemd/resolve/stub-resolv.conf"
+    ln -s "$TMP/run/systemd/resolve/stub-resolv.conf" "$TMP/resolv.conf"
+    dns_resolv_path() { echo "$TMP/resolv.conf"; }
+    svc_is_active() { [ "$1" = systemd-resolved ]; }
+    default_iface() { echo eth0; }
+    dns_detect_network() { echo true:true; }
+    DNS_TEST_V4='1.1.1.1 8.8.8.8'
+    DNS_TEST_V6='2606:4700:4700::1111 2001:4860:4860::8888'
+    DNS_TEST_LIST="$DNS_TEST_V4 $DNS_TEST_V6"
+    resolvectl() {
+        case "$*" in
+            dns) printf 'Global: %s\nLink 2 (eth0): %s\nLink 3 (empty):\n' "$DNS_TEST_LIST" "$DNS_TEST_LIST" ;;
+            'dns eth0') printf 'Link 2 (eth0): %s\n' "$DNS_TEST_LIST" ;;
+            'dns eth0 '*) shift 2; DNS_TEST_LIST="$*" ;;
+            'domain eth0 ~.') : ;;
+            *) fail "unexpected resolvectl $*" ;;
+        esac
+    }
+    declare -F dns_resolved_groups >/dev/null || fail 'missing resolved DNS display'
+    OUT=$(dns_show_current)
+    [[ "$OUT" = *'全局 · 网卡 eth0'* && "$OUT" != *127.0.0.53* && "$OUT" != *empty* ]] || fail 'stub or duplicate scopes'
+    for DNS_TEST_IP in $DNS_TEST_LIST; do
+        [[ $(grep -Fc "$DNS_TEST_IP" <<< "$OUT") = 1 ]] || fail "missing or duplicate DNS $DNS_TEST_IP"
+    done
+    OUT=$(dns_menu <<< 0)
+    [[ "$OUT" = *'全局 · 网卡 eth0'* && "$OUT" != *127.0.0.53* ]] || fail 'DNS menu shows stub'
+
+    dns_rollback_commands() { :; }
+    safety_arm() { :; }
+    safety_confirm() { echo CONFIRMED; }
+    svc_restart() { [ "$1" = systemd-resolved ]; }
+    getent() { return 0; }
+    # shellcheck disable=SC2034 # used by the sourced module
+    DNS_RESOLVED_CONFIG="$TMP/resolved.conf"
+    DNS_TEST_LIST=9.9.9.9
+    OUT=$(dns_write "$DNS_TEST_V4" "$DNS_TEST_V6" true <<< y)
+    [[ "$OUT" = *'当前 DNS'*9.9.9.9*'目标'*'更新后 DNS'*1.1.1.1*2001:4860:4860::8888*CONFIRMED* &&
+       "$OUT" != *127.0.0.53* && "${OUT#*更新后 DNS}" != *9.9.9.9* ]] || fail 'DNS preview or fresh readback'
+
+    resolvectl() { printf 'Global: 1.1.1.1 8.8.8.8\nLink 2 (eth0): 8.8.8.8 1.1.1.1\nLink 4 (vpn0): fd00:: 10.0.0.1\n'; }
+    OUT=$(dns_show_current)
+    [[ "$OUT" = *全局*1.1.1.1*eth0*8.8.8.8*vpn0*fd00::*10.0.0.1* ]] || fail 'distinct per-link DNS or order lost'
+    resolvectl() { return 1; }
+    OUT=$(dns_show_current)
+    [[ "$OUT" = *127.0.0.53*本地解析入口*上游未知* ]] || fail 'unavailable resolver not labelled'
+    resolvectl() { printf 'Global:\nLink 2 (eth0):\n'; }
+    [[ $(dns_show_current) = *上游未知* ]] || fail 'empty DNS response'
+    dns_resolv_path() { echo "$TMP/static.conf"; }
+    printf ' nameserver 9.9.9.9 # static\nnameserver 9.9.9.9\nnameserver ::1\n' > "$TMP/static.conf"
+    resolvectl() { echo 'Global: 1.1.1.1'; }
+    OUT=$(dns_show_current)
+    [[ "$OUT" = *9.9.9.9*IPv4*::1*IPv6* && "$OUT" != *1.1.1.1* && "$OUT" != *9.9.9.9*9.9.9.9* ]] || fail 'static DNS display'
+)
+
 # All monitor pages share isolated defaults; cancel/exit must not save or send.
 (
     monitor_alert_cfg() { echo "$TMP/monitor.conf"; }
