@@ -2,16 +2,62 @@
 #  DNS 优化模块
 # ══════════════════════════════════════════════════════════
 
+dns_resolv_path() { printf '%s\n' /etc/resolv.conf; }
+
+# 只合并列表和顺序都相同的作用域，保留 VPN 等网卡各自的 DNS。
+dns_resolved_groups() {
+    local DATA
+    DATA=$(LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat "${DNS_RESOLVECTL_BIN:-resolvectl}" dns 2>/dev/null) || return 1
+    printf '%s\n' "$DATA" | awk '
+        /^(Global|Link [0-9]+ \(.*\)):[[:space:]]+/ {
+            scope="全局"
+            if ($1=="Link") {
+                scope=$0
+                sub(/^Link [0-9]+ \(/, "", scope)
+                sub(/\):[[:space:]].*/, "", scope)
+                scope="网卡 " scope
+            }
+            sub(/^(Global|Link [0-9]+ \(.*\)):[[:space:]]+/, "")
+            if (!NF) next
+            $1=$1
+            if (!($0 in labels)) order[++n]=$0
+            labels[$0]=labels[$0] (labels[$0] ? " · " : "") scope
+        }
+        END {
+            for (i=1; i<=n; i++) print labels[order[i]] "\t" order[i]
+            if (!n) exit 1
+        }'
+}
+
 dns_show_current() {
-    echo -e "  ${BOLD}当前 DNS 地址：${NC}"
-    awk '!seen[$2]++ && /^nameserver[[:space:]]+/ { print }' /etc/resolv.conf 2>/dev/null | while read -r line; do
-        local IP; IP=$(echo "$line" | awk '{print $2}')
-        if echo "$IP" | grep -q ":"; then
-            echo -e "    ${YELLOW}$line${NC}  ${DIM}(IPv6)${NC}"
-        else
-            echo -e "    ${CYAN}$line${NC}  ${DIM}(IPv4)${NC}"
+    local TITLE="${1:-当前 DNS}" RESOLV RESOLVED_DATA SCOPE LIST IP COLOR FAMILY
+    local -a SERVERS
+    RESOLV=$(dns_resolv_path)
+    LIST=$(awk '$1=="nameserver" && NF>1 && !seen[$2]++ {print $2}' "$RESOLV" 2>/dev/null | paste -sd ' ' -) || LIST=""
+    if { dns_systemd_resolved_linked "$RESOLV" ||
+         { [[ "$LIST" = 127.0.0.5[34] ]] && svc_is_active systemd-resolved; }; } &&
+       RESOLVED_DATA=$(dns_resolved_groups); then
+        printf '%s%s 上游（systemd-resolved）%s\n' "$BOLD" "$TITLE" "$NC"
+    else
+        printf '%s%s（resolv.conf）%s\n' "$BOLD" "$TITLE" "$NC"
+        if [ -z "$LIST" ]; then
+            printf '    未读取到 DNS 地址\n'
+            return
         fi
-    done
+        RESOLVED_DATA="-"$'\t'"$LIST"
+    fi
+    while IFS=$'\t' read -r SCOPE LIST; do
+        [ "$SCOPE" = "-" ] || printf '    %s\n' "$SCOPE"
+        read -r -a SERVERS <<< "$LIST"
+        for IP in "${SERVERS[@]}"; do
+            case "$IP" in
+                127.0.0.53|127.0.0.54) COLOR=$DIM; FAMILY="本地解析入口，上游未知" ;;
+                *:*) COLOR=$YELLOW; FAMILY=IPv6 ;;
+                *) COLOR=$CYAN; FAMILY=IPv4 ;;
+            esac
+            printf '      %s%s%s  %s(%s)%s\n' "$COLOR" "$IP" "$NC" "$DIM" "$FAMILY" "$NC"
+        done
+    done <<< "$RESOLVED_DATA"
 }
 
 # 检测网络协议支持
@@ -237,9 +283,12 @@ dns_write() {
     local V4_LIST="$1"
     local V6_LIST="$2"
     local HAS_V6="$3"  # 是否写入 v6 DNS
-    local RESOLV="/etc/resolv.conf" ALL_DNS="$V4_LIST" BACKEND="static" CON
+    local RESOLV ALL_DNS="$V4_LIST" BACKEND="static"
+    RESOLV=$(dns_resolv_path)
     [ "$HAS_V6" = "true" ] && [ -n "$V6_LIST" ] && ALL_DNS="$ALL_DNS $V6_LIST"
-    confirm_change_preview "DNS 配置" "当前：$(awk '/^nameserver/ {printf "%s ", $2}' "$RESOLV" 2>/dev/null)" "目标：$ALL_DNS" || { warn "已取消"; return; }
+    local CURRENT_DNS
+    CURRENT_DNS=$(dns_show_current)
+    confirm_change_preview "DNS 配置" "${CURRENT_DNS//\\/\\\\}" "目标：$ALL_DNS" || { warn "已取消"; return; }
     local UNDO=() LINE
     while IFS= read -r LINE; do UNDO+=("$LINE"); done < <(dns_rollback_commands "$RESOLV")
     safety_arm dns "${UNDO[@]+"${UNDO[@]}"}" || return 1
@@ -316,18 +365,14 @@ dns_write() {
     info "DNS 已通过 $BACKEND 持久化更新 ✓${STATIC_NOTE:-}"
     audit_action "更新DNS，后端 $BACKEND" SUCCESS
     echo ""
-    echo -e "  ${BOLD}更新后：${NC}"
-    awk '!seen[$2]++ && /^nameserver[[:space:]]+/ { print }' "$RESOLV" | while read -r line; do
-        local IP; IP=$(echo "$line" | awk '{print $2}')
-        echo "$IP" | grep -q ":"             && echo -e "    ${YELLOW}$line${NC}  ${DIM}(IPv6)${NC}"             || echo -e "    ${CYAN}$line${NC}  ${DIM}(IPv4)${NC}"
-    done
+    dns_show_current "  更新后 DNS"
     safety_confirm
 }
 
 dns_menu() {
     while true; do
         print_header "DNS 优化"
-        dns_show_current
+        dns_show_current "  当前 DNS"
         echo ""
 
         # 检测网络协议
@@ -400,6 +445,7 @@ dns_menu() {
                 if [ "$MANUAL_DNS_OK" = true ]; then
                     info "DNS 配置已保存并通过解析测试"
                     audit_action "手动编辑DNS配置" SUCCESS
+                    dns_show_current "  更新后 DNS"
                     safety_confirm
                 else
                     error "DNS 解析测试失败，自动回滚计时器仍在运行"
