@@ -22,6 +22,7 @@ VPS 开荒脚本 CLI
   --bbr-reconcile-tc     按已保存状态恢复 tc 限速（内部入口）
   --firewall-menu        防火墙管理
   --dns-menu             DNS 优化
+  --dns-check [域名]     DNS 劫持检测，向 Cloudflare 和 Google 查询公开域名
   --ddns-menu            DDNS 菜单（Cloudflare / 华为云 DNS）
   --ddns-install         安装 / 配置 DDNS
   --ddns-run             立即更新 DDNS
@@ -211,6 +212,11 @@ case "${1:-}" in
         ;;
     --firewall-menu)
         firewall_menu
+        exit $?
+        ;;
+    --dns-check)
+        [ "$#" -le 2 ] || { error "用法：--dns-check [公开域名]"; exit 3; }
+        dns_hijack_check "${2:-}"
         exit $?
         ;;
     --dns-menu)

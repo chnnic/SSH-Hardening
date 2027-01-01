@@ -1,4 +1,4 @@
-# VPS 开荒脚本 V3.13.21
+# VPS 开荒脚本 V3.13.22
 
 > **银趴火山帮** 出品 · SSH · BBR · DDNS · Caddy · Firewall · NFT 转发
 
@@ -16,7 +16,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ### 离线安装包
 
-适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.21** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
+适合不能访问 GitHub 的中国内地 VPS。以下下载与当前脚本一致的 **V3.13.22** 离线包。每次脚本版本更新都会一并构建、校验和发布对应离线包，并同步本节的下载链接。
 
 **方式一：中国内地 VPS 通过加速链接直接下载**
 
@@ -24,12 +24,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 
 ```bash
 cd /root
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.21/vps-tools-offline-V3.13.21.tar.gz
-curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.21/vps-tools-offline-V3.13.21.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.21.tar.gz.sha256
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.22/vps-tools-offline-V3.13.22.tar.gz
+curl -fLO https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.22/vps-tools-offline-V3.13.22.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.22.tar.gz.sha256
 ```
 
-也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.21/vps-tools-offline-V3.13.21.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.21/vps-tools-offline-V3.13.21.tar.gz.sha256)。
+也可以点击下载：[离线安装包（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.22/vps-tools-offline-V3.13.22.tar.gz) · [SHA256 校验文件（加速）](https://gh-proxy.org/https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.22/vps-tools-offline-V3.13.22.tar.gz.sha256)。
 
 > 加速服务由第三方提供，可用性取决于当地网络；若不可用，请使用下方直连下载后上传的方式。SHA256 用于完整性核验；包和校验文件都来自同一镜像时，不能独立证明来源可信，安全要求较高时应从 GitHub 或其他可信渠道另行获取校验值。校验失败时不要继续安装。
 
@@ -38,24 +38,24 @@ sha256sum -c vps-tools-offline-V3.13.21.tar.gz.sha256
 先在一台可以访问 GitHub 的电脑或跳板机下载：
 
 ```bash
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.21/vps-tools-offline-V3.13.21.tar.gz
-curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.21/vps-tools-offline-V3.13.21.tar.gz.sha256
-sha256sum -c vps-tools-offline-V3.13.21.tar.gz.sha256
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.22/vps-tools-offline-V3.13.22.tar.gz
+curl -fLO https://github.com/chnnic/SSH-Hardening/releases/download/v3.13.22/vps-tools-offline-V3.13.22.tar.gz.sha256
+sha256sum -c vps-tools-offline-V3.13.22.tar.gz.sha256
 ```
 
 再通过 `scp`、SFTP 或 WinSCP 将两个文件传到 VPS。Linux/macOS 示例：
 
 ```bash
-scp vps-tools-offline-V3.13.21.tar.gz* root@你的VPS地址:/root/
+scp vps-tools-offline-V3.13.22.tar.gz* root@你的VPS地址:/root/
 ```
 
 方式一直接下载或方式二上传完成后，确认两个文件都在 VPS 的 `/root` 目录，登录 VPS 后离线安装：
 
 ```bash
 cd /root
-sha256sum -c vps-tools-offline-V3.13.21.tar.gz.sha256
-tar -xzf vps-tools-offline-V3.13.21.tar.gz
-cd vps-tools-offline-V3.13.21
+sha256sum -c vps-tools-offline-V3.13.22.tar.gz.sha256
+tar -xzf vps-tools-offline-V3.13.22.tar.gz
+cd vps-tools-offline-V3.13.22
 bash install.sh
 v
 ```
@@ -87,6 +87,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 | `--bbr-menu` | BBR TCP 调优 |
 | `--firewall-menu` | 防火墙管理 |
 | `--dns-menu` | DNS 优化 |
+| `--dns-check [公开域名]` | 只读检测 DNS 劫持迹象，并给出防护建议 |
 | `--ddns-menu` | DDNS 菜单（Cloudflare / 华为云 DNS） |
 | `--ddns-install` | 安装 / 配置 DDNS |
 | `--ddns-run` | 立即更新 DDNS |
@@ -342,6 +343,28 @@ bash <(curl -fsSL https://raw.githubusercontent.com/chnnic/SSH-Hardening/refs/he
 | 腾讯 DNSpod | 119.29.29.29 / 183.60.83.19 | — |
 | 114 DNS | 114.114.114.114 / 114.114.115.115 | — |
 | 手动编辑 | 自动选择编辑器 | — |
+
+#### DNS 劫持检测与防护
+
+选择 `5 → 10`。选 `1` 快速检测，选 `2` 查询指定公开域名，选 `3` 只看防护建议。也可以直接运行以下命令。
+
+```bash
+vps-tools --dns-check
+vps-tools --dns-check captive.apple.com
+```
+
+检测只读，需要 Python 3.6 以上、curl 和 CA 证书。检测会向系统解析器以及 [Cloudflare](https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/dns-json/) 和 [Google](https://developers.google.com/speed/public-dns/docs/doh/json) 的公共 DoH 服务查询域名。**请勿输入内部或敏感域名。** 两家 DoH 均直连预设 IP，校验 HTTPS 证书，不走环境代理。检测不会安装依赖或更改 DNS。
+
+快速检测比较 `one.one.one.one` 与 `dns.google` 的 IPv4 和 IPv6 结果。两种检测都额外查询 `example.com` 下的随机名称，检查无地址查询是否被重定向。系统结果包含本机缓存和 hosts 等因素，仅代表当前样本，无法覆盖使用独立 DNS 的应用。
+
+| 退出码 | 结果 | 建议 |
+|---|---|---|
+| 0 | 本次未见明显异常 | 可保留当前设置。若只在代理或浏览器中出现异常，请检查应用的 DNS。 |
+| 1 | 有差异 | 核对 hosts、VPN、DNS64、CDN 和缓存。同一域名可能有多个合法公网地址。 |
+| 2 | 疑似重定向或过滤 | 检查广告过滤、内网分流、DHCP 和网卡 DNS，用另一条可信网络复测。遇到站点证书错误时不要继续登录。 |
+| 3 | 证据不足、依赖缺失或输入无效 | 检查域名、系统时间、CA 证书和到两家 DoH 的 TCP 443 连通性。 |
+
+排除有意的本地覆盖后，支持 systemd-resolved 的机器可通过 `5 → 8` 启用严格 DoT，确认连接正常后复测。若 TCP 853 受限，可在可信的本地解析器中配置 DoH。OpenWrt 可由 dnsmasq 转发到本地加密解析器。加密只保护到所选解析服务的传输，仍需选择可信上游。
 
 #### 加密 DNS（DNS over TLS）
 
@@ -802,6 +825,7 @@ tests/smoke.sh
 
 | 版本 | 主要变更 |
 |------|---------|
+| **V3.13.22** | 新增 DNS 劫持检测与防护建议。支持快速检测和公开域名查询，对比系统与 Cloudflare、Google 的 DoH 结果，区分疑似重定向、解析差异和证据不足。 |
 | **V3.13.21** | DNS 菜单、预览和保存结果按全局和网卡显示上游。新增加密状态、严格 DNS over TLS 和切回普通 DNS，切换时校验证书、运行策略与实际解析，失败立即回滚。 |
 | **V3.13.20** | BBR 诊断新增七项 TCP 基础检查、按差异修复与基线恢复、两段 60 秒采样对比。空闲慢启动可单独设置，落地和线路落地可选接收队列档位，保留原有默认值。 |
 | **V3.13.19** | 一键 DD 在输入清盘确认词、收集 SSH 凭据及下载工具前检查 Secure Boot。启用时停止并提示处理方法，Hyper-V 额外提示宿主机设置。 |

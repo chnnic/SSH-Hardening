@@ -428,10 +428,11 @@ dns_menu() {
         menu_item "7" "手动编辑 DNS 配置"
         menu_item "8" "加密 DNS（DoT）· 启用或更换上游" "$CYAN"
         menu_item "9" "切换到普通 DNS"
+        menu_item "10" "DNS 劫持检测与防护" "$CYAN"
         menu_pair "0" "返回主菜单" "00" "退出脚本" "$RED" "$RED"
         menu_div
         echo ""
-        menu_read CH '选择 DNS [0-9]: ' || return 0
+        menu_read CH '选择 DNS [0-10]: ' || return 0
 
         if [[ "$CH" = [1-7] ]] && dns_dot_configured; then
             warn "存在加密 DNS 配置。请用 8 更换加密上游，或用 9 切回普通模式后再修改。"
@@ -473,6 +474,7 @@ dns_menu() {
                 ;;
             8) dns_dot_menu; continue ;;
             9) dns_dot_switch "" || true ;;
+            10) dns_check_menu; continue ;;
             0) return ;;
             00) safe_clear; echo -e "${GREEN}已退出。${NC}"; exit 0 ;;
             *) warn "无效选项"; sleep 1; continue ;;
